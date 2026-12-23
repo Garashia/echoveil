@@ -8,7 +8,11 @@ export const HUNT_TIME = 2.4;
 export const DETECT_TIME = 1.2;
 export const SNAKE_RANGE = 2.45;
 export const AGITATED_RANGE = 3.7;
-export const SNAKE_WARN = 4;
+// The warning is independent of active sonar. Even a full-speed approach
+// gives two seconds to react. Freeze the reach for the final eight metres.
+export const SNAKE_WARN = 16;
+const MIN_WARNING_TIME = 1.5;
+const LOCK_REACH = 8;
 export const SWALLOW_TIME = 2.8;
 const BAT = 0.38;
 const EPS = 1e-8;
@@ -149,6 +153,7 @@ export class Flight {
     this.scanUntil = new Map();
     this.scanDuration = new Map();
     this.alerted = new Set();
+    this.warning = null;
     this.waves = [];
     if (!this.level.forest) {
       this.waves.push({ ...start, age: 0, strong: true });
@@ -199,7 +204,7 @@ export class Flight {
         this.scanDuration.set(target, until - arrival);
       }
       this.emit('scan', target);
-      if (agitate && !this.agitated(target)) {
+      if (agitate && target.s - this.p.s > LOCK_REACH + EPS && !this.agitated(target)) {
         this.alerted.add(target);
         this.emit('agitate', target);
       }
@@ -276,12 +281,16 @@ export class Flight {
     // Compare the snake selected before moving to the position after moving.
     // This catches the crossing even if no frame lands exactly on the strike.
     if (snake) {
-      if (snake.s - p.s <= SNAKE_WARN + EPS && !this.touched.has(snake)) {
-        this.touched.add(snake);
+      if (snake.s - p.s <= SNAKE_WARN + EPS && this.warning?.snake !== snake) {
+        this.warning = { snake, at: this.time };
         this.emit('hiss', snake);
       }
       if (p.s + EPS >= snake.s) {
-        if (this.low && Math.abs(p.x - snake.x) <= this.strikeRange(snake)) {
+        // A new checkpoint or a skipped approach must never create an
+        // unannounced capture, even when the bat is already in range.
+        const armed = this.time - this.warning.at + EPS >= MIN_WARNING_TIME;
+        this.warning = null;
+        if (armed && this.low && Math.abs(p.x - snake.x) <= this.strikeRange(snake)) {
           this.lose('swallowed', snake);
           return;
         }
@@ -338,7 +347,6 @@ export class Flight {
       }
       return;
     }
-    if (this.pendingScans.length) this.receiveScans();
     this.invincible = countdown(this.invincible, dt);
     this.cooldown = countdown(this.cooldown, dt);
     if (this.overload) {
@@ -355,6 +363,8 @@ export class Flight {
       previousS = p.s;
     const c = this.move(dt, dx, dy, brake);
     if (this.fall) return;
+    // Resolve the arrival at the bat's current depth before testing the strike.
+    if (this.pendingScans.length) this.receiveScans();
     this.hunt(dt, c, snake, previousS);
     if (this.fall) return;
     for (const [i, m] of level.moths.entries()) {

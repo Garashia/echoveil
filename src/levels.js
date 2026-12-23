@@ -181,16 +181,17 @@ export const levels = [
       [211, -3.75, -2.95],
       [294, -3.2, -2.8],
     ],
-    // Ordered strike planes. The first moth guides the bat past the first snake.
+    // Keep a full warning distance after each checkpoint and between snakes.
+    // The first moth guides the bat past the first snake.
     snakes: [
       [46, 0, -2.8],
       [75, -3.45, -2.7],
       [111, 2.8, -2.8],
       [136, -1.35, -2.9],
-      [166, 3.5, -2.7],
+      [168, 3.5, -2.7],
       [193, -3.75, -2.9],
       [219, 0, -2.8],
-      [242, 3.35, -2.7],
+      [248, 3.35, -2.7],
       [266, -3.6, -2.8],
       [294, 1.1, -2.9],
     ],

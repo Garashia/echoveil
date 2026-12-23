@@ -345,8 +345,8 @@ function panel(id) {
       ) +
       row(
         'snake',
-        'ヘビに捕まると丸呑み',
-        '超音波が当たると赤い攻撃範囲が見えます。低空では左右に回避。20 m以内のヘビに強音を当てると、飛びかかる幅が広がります。',
+        '波紋はヘビの合図',
+        '16 m手前で波紋と威嚇音が出たら、低空では左右へ。超音波で赤い攻撃範囲が見えます。20 m以内の強音で範囲が広がり、最後の8 mは固定です。',
       ) +
       row(
         'moth',
@@ -499,7 +499,7 @@ function onEvent(name, p, extra) {
     sound.play(g.level.snakes.includes(p) ? 'snakeReturn' : 'mothReturn', pan());
     return;
   }
-  sound.play(name === 'echo' && extra ? 'strong' : name, name === 'agitate' ? pan() : 0);
+  sound.play(name === 'echo' && extra ? 'strong' : name, name === 'agitate' || name === 'hiss' ? pan() : 0);
   if (name === 'swallowed') {
     stopInput();
     tip = '';
@@ -674,11 +674,12 @@ function forestHud(zone) {
   const coming = level.zones.find((z) => z.from > p.s && z.from - p.s < 26);
   const dist = snake ? snake.s - p.s : Infinity;
   const seen = snake && g.scanned(snake);
-  const close = dist <= SNAKE_WARN;
+  const close = !!g.warning && g.warning.snake === snake;
   const angry = seen && g.agitated(snake);
-  const offset = seen ? snake.x - section(level, snake.s).x : 0;
+  const offset = seen || close ? snake.x - section(level, snake.s).x : 0;
   const aligned = seen && Math.abs(p.x - section(level, p.s).x - offset) < g.strikeRange(snake) + 0.1;
   const side = offset > 1 ? '右' : offset < -1 ? '左' : '中央';
+  const hazard = seen || close ? '　' + side + 'にヘビ' : '';
   const steer = offset > 1 ? '← 左へ' : offset < -1 ? '右へ →' : '左右へ';
   const moth = level.moths.find((m, i) => m.s >= p.s && !g.taken.has(i) && g.scanned(m));
   const last = g.waves[0];
@@ -693,11 +694,11 @@ function forestHud(zone) {
     hint = '低空へ潜り、超音波でヘビと蛾を探そう';
   } else if (danger) {
     title = '鷹が急降下　↓ 低空へ';
-    hint = '捕獲まで ' + (HUNT_TIME - danger).toFixed(1) + ' 秒' + (seen ? '　ヘビは' + side : '');
+    hint = '捕獲まで ' + (HUNT_TIME - danger).toFixed(1) + ' 秒' + hazard;
     tone = 'danger';
   } else if (inRed && !low) {
     title = '鷹の視界　↓ 低空へ';
-    hint = '発見まで ' + g.detection.toFixed(1) + ' 秒' + (seen ? '　ヘビは' + side : '　負荷40超で即発見');
+    hint = '発見まで ' + g.detection.toFixed(1) + ' 秒' + (hazard || '　負荷40超で即発見');
   } else if (seen) {
     target = snake;
     title = (angry ? '威嚇中のヘビ' : 'ヘビ') + '　' + side + ' ' + Math.ceil(dist) + ' m';
@@ -711,9 +712,9 @@ function forestHud(zone) {
     if (angry) hint = '攻撃範囲拡大　' + (aligned ? steer : 'そのまま通過');
     tone = angry || (low && aligned) ? 'danger' : 'snake';
   } else if (close) {
-    title = '水面に異変！';
-    hint = inRed ? '低空で左右へ' : '上昇 または 左右へ';
-    tone = 'danger';
+    title = side + 'に波紋　ヘビに注意';
+    hint = inRed ? '低空のまま' + side + 'を避ける' : low ? '上昇 または ' + steer : '高度を保って通過';
+    tone = low ? 'danger' : 'snake';
   } else if (moth) {
     target = moth;
     title = '金色の蛾　' + Math.ceil(moth.s - p.s) + ' m';
@@ -743,8 +744,12 @@ function forestHud(zone) {
   }
   zone.hidden = !title;
   zone.className = tone;
-  zone.classList.toggle('tracking', !!target);
-  if (target) {
+  zone.classList.toggle('approach', close);
+  zone.classList.toggle('tracking', !!target && !close);
+  if (close) {
+    // This strip follows distance, so braking visibly buys more time.
+    zone.style.setProperty('--approach', clamp(dist / SNAKE_WARN) * 100 + '%');
+  } else if (target) {
     zone.style.setProperty('--return', g.remainingEcho(target) * 100 + '%');
   }
   write('#zone div', title);

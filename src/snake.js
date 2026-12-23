@@ -20,8 +20,11 @@ const colour = (hex) => new Color(hex);
 function skinMaterial() {
   return new ShaderMaterial({
     side: DoubleSide,
+    uniforms: { waterY: { value: -1000 } },
     vertexShader: `
       attribute vec3 shade;
+      uniform float waterY;
+      varying float aboveWater;
       varying vec2 st;
       varying vec3 tone, N, V;
       void main(){
@@ -29,14 +32,17 @@ function skinMaterial() {
         st=uv;
         N=normalMatrix*normal;
         vec4 mv=modelViewMatrix*vec4(position,1.);
+        aboveWater=(modelMatrix*vec4(position,1.)).y-waterY;
         V=-mv.xyz;
         gl_Position=projectionMatrix*mv;
       }
     `,
     fragmentShader: `
       varying vec3 tone, N, V;
+      varying float aboveWater;
       varying vec2 st;
       void main(){
+        if(aboveWater<0.) discard;
         vec3 n=normalize(N),v=normalize(V);
         if(dot(n,v)<0.)n=-n;
         vec3 c=tone;
@@ -404,7 +410,8 @@ export function makeSnake() {
     mat = skinMaterial();
   const animateHead = head(group, mat),
     animateBody = body(group, mat);
-  group.userData.animate = (time, strike = 0) => {
+  group.userData.animate = (time, strike = 0, waterY = -1000) => {
+    mat.uniforms.waterY.value = waterY;
     const k = Math.min(1, Math.max(0, strike)),
       s = 1 - k;
     const x = 0.24 * sin(time * 2.45) * s,

@@ -432,7 +432,8 @@ test('once alerted, a hawk still catches a quiet bat, then the checkpoint restor
   assert.equal(game.nextSnake.s, 111);
 });
 
-test('low straight flight gives a last-moment hiss and an instant loss even with full hearts and immunity', () => {
+test('silent low flight gives two seconds of warning, four when braking, before a lethal strike', () => {
+  assert.equal(SNAKE_WARN, 16);
   for (const slow of [false, true]) {
     const { game, count } = start(3);
     const first = game.nextSnake;
@@ -440,9 +441,15 @@ test('low straight flight gives a last-moment hiss and an instant loss even with
     game.step(0.4, 0, -1, slow);
     game.step((first.s - SNAKE_WARN) / speed - 0.4 - dt, 0, 0, slow);
     assert.equal(count('hiss'), 0);
+    assert.equal(game.warning, null);
     game.step(dt, 0, 0, slow);
     assert.equal(count('hiss'), 1);
+    assert.equal(game.warning.snake, first);
+    close(game.warning.at, game.time);
+    assert.equal(game.scanned(first), false);
     game.step(SNAKE_WARN / speed - dt, 0, 0, slow);
+    close(game.time - game.warning.at + dt, slow ? 4 : 2);
+    assert.equal(count('hiss'), 1);
     assert.equal(game.hearts, 3);
     game.invincible = 1;
     game.step(dt * 2, 0, 0, slow);
@@ -457,6 +464,66 @@ test('low straight flight gives a last-moment hiss and an instant loss even with
     assert.equal(count('hawk'), 0);
     assert.equal(count('swallowed'), 1);
     assert.equal(count('wall'), 0);
+  }
+});
+
+test('every checkpoint leaves room for a full warning after respawn', () => {
+  const { game } = start(3);
+  for (const i of game.level.checkpoints.keys()) {
+    game.checkpoint = i;
+    game.respawn();
+    assert.equal(game.warning, null);
+    const distance = game.nextSnake.s - game.p.s;
+    assert.ok(distance >= SNAKE_WARN);
+    game.step((distance - SNAKE_WARN) / 8 + dt);
+    assert.equal(game.warning.snake, game.nextSnake);
+  }
+});
+
+test('a surprise encounter cannot swallow the bat until warned for at least 1.5 seconds', () => {
+  for (const lead of [0.25, 1.5 - dt, 1.5]) {
+    const { game, count } = start(3);
+    const s = game.nextSnake.s - (lead + dt) * 8;
+    const c = section(game.level, s);
+    Object.assign(game.p, { s, x: c.x, y: c.y - 2.8 });
+    game.step(dt);
+    assert.equal(game.warning.snake, game.nextSnake);
+    game.step(lead);
+    assert.equal(count('hiss'), 1);
+    assert.equal(count('swallowed'), Number(lead >= 1.5));
+    if (!game.fall) assert.equal(game.warning, null);
+  }
+});
+
+test('all snakes on either layout allow a delayed low-altitude dodge, even after a strong call', () => {
+  for (const mirror of [false, true]) {
+    for (const i of levels[3].snakes.keys()) {
+      for (const strong of [false, true]) {
+        const { game, count } = start(3, mirror);
+        const snake = game.level.snakes[i];
+        const offset = snake.x - section(game.level, snake.s).x;
+        const s = snake.s - SNAKE_WARN - 0.8;
+        const c = section(game.level, s);
+        // Start on a collision course inside the banks, including the narrow bend.
+        const x = Math.max(-2, Math.min(2, offset));
+        assert.ok(Math.abs(x - offset) < SNAKE_RANGE);
+        Object.assign(game.p, { s, x: c.x + x, y: c.y - 2.8 });
+        game.invincible = 0;
+        game.step(0.1);
+        assert.equal(game.warning.snake, snake);
+        if (strong) assert.ok(game.echo(true));
+        game.step(0.6);
+        assert.equal(game.agitated(snake), strong);
+        const steer = strong ? 0.64 : 0.44;
+        game.step(steer, offset > 0 ? -1 : 1);
+        game.step(2 - 0.6 - steer + dt);
+        assert.ok(game.low && game.p.s > snake.s);
+        assert.equal(game.fall, null);
+        assert.equal(game.hits, 0);
+        assert.equal(game.warning, null);
+        assert.equal(count('hiss'), 1);
+      }
+    }
   }
 });
 
@@ -702,6 +769,27 @@ test('overload masks detections without stopping a provoked strike, then the ret
   assert.equal(game.strikeRange(snake), SNAKE_RANGE);
   assert.equal(game.scanUntil.size, 0);
   assert.equal(count('respawn'), 1);
+});
+
+test('strong echoes arriving within the last 8 m reveal the snake without widening its strike', () => {
+  for (const [from, agitate] of [
+    [6, false],
+    [9.6, false],
+    [14, true],
+  ]) {
+    const { game, count } = lowAt(46 - from);
+    const snake = game.nextSnake;
+    // At 9.6 m ahead and 4 m sideways, the wave travels 10.4 m in 0.2 s.
+    // The bat advances 1.6 m in that time, placing it exactly on the 8 m boundary.
+    game.p.x = snake.x + 4;
+    game.p.y = snake.y;
+    assert.ok(game.echo(true));
+    game.step(distance(game.p, snake) / 52);
+    assert.equal(game.scanned(snake), true);
+    if (from === 9.6) close(snake.s - game.p.s, 8);
+    assert.equal(game.agitated(snake), agitate);
+    assert.equal(count('agitate'), Number(agitate));
+  }
 });
 
 test('a strong call can lead to swallowing in a lane safe after a short call', () => {

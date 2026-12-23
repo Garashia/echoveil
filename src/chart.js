@@ -180,7 +180,9 @@ export function radar(c, g) {
           ? '低空へ ↓'
           : gold
             ? '金色の蛾'
-            : '未探知'
+            : g.warning && !g.overload
+              ? '短音で確認'
+              : '未探知'
       : show
         ? '岩柱 ' + Math.max(0, Math.ceil(depth - p.s)) + ' m'
         : '反響なし',

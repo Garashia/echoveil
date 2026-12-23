@@ -289,33 +289,54 @@ export class Cavern {
   wildlife(g, t, still) {
     const c = this.ctx,
       p = g.p;
+    // One continuous rise whether the first cue was an echo or a hiss.
+    // Repeated pulses and a fading scan must not restart the animation.
+    if (this.lastScans !== g.scanUntil) {
+      this.lastScans = g.scanUntil;
+      this.surfacing = new Map();
+    }
     let slot = 0;
     for (const q of g.level.snakes) {
       const d = q.s - p.s;
       if (d < -0.75 || d > 48 || (this.r && slot === this.serpents.length)) continue;
       const ping = g.scanned(q);
-      if (d > SNAKE_WARN && !ping) continue;
+      if (!ping && g.warning?.snake !== q && d > 0) {
+        this.surfacing.delete(q);
+        continue;
+      }
+      if (!this.surfacing.has(q)) {
+        if (d <= 0) continue;
+        this.surfacing.set(q, g.time);
+      }
+      const age = g.time - this.surfacing.get(q);
+      const rise = clamp(age / 0.65);
+      const surfaced = rise * rise * (3 - 2 * rise);
       const agitated = g.agitated(q);
       const reach = g.strikeRange(q);
-      const m = ping
-        ? clamp(((agitated ? 17 : 11) - d) / (agitated ? 13 : 9))
-        : clamp((SNAKE_WARN - d) / 2.8);
-      const strike = m * m * (3 - 2 * m),
-        o = this.project(q.x, q.y, q.s);
-      if (!o.k) continue;
+      const m = clamp(((agitated ? 17 : 11) - d) / (agitated ? 13 : 9));
+      const strike = m * m * (3 - 2 * m);
       const ground = section(g.level, q.s);
-      const height = clamp((q.y - ground.y + ground.ry + 0.17) / 3.5, 0.82, 1.32);
+      const waterY = ground.y - ground.ry + 0.18;
+      const height = (q.y - waterY) / 3.44;
+      const y = q.y - (1 - surfaced) * 3.5 * height;
+      const o = this.project(q.x, y, q.s);
+      const water = this.project(q.x, waterY, q.s);
+      if (!o.k || !water.k) continue;
       const lift = 1.25 * (1 - strike) * height;
       if (this.r) {
         const obj = this.serpents[slot++];
         obj.visible = true;
-        obj.position.set(q.x, q.y, -q.s);
+        obj.position.set(q.x, y, -q.s);
         obj.scale.y = height;
-        obj.userData.animate(still ? 0 : t, strike);
+        obj.userData.animate(still ? 0 : t, strike, waterY);
       } else {
         const im = this.images.snake,
           i = Math.round(strike * 11);
-        if (im.naturalWidth)
+        if (im.naturalWidth) {
+          c.save();
+          c.beginPath();
+          c.rect(0, 0, this.w, Math.max(0, water.y));
+          c.clip();
           c.drawImage(
             im,
             (i % 4) * 320,
@@ -327,22 +348,29 @@ export class Cavern {
             4 * o.k,
             5 * height * o.k,
           );
+          c.restore();
+        }
       }
       c.save();
       const h = o.y + o.k * lift;
-      if (d < 18 && o.k > 0 && ping) {
+      if (d > 0) {
         c.save();
-        c.strokeStyle = '#bdf7e6';
-        c.lineWidth = 1.1;
-        for (let i = 0; i < 3; i++) {
-          const cycle = ((still ? 0 : t * 0.7) + i / 3) % 1;
-          c.globalAlpha = 0.45 * (1 - cycle) * clamp((18 - d) / 6);
+        const warm = d <= SNAKE_WARN;
+        c.strokeStyle = warm ? '#ffc37d' : '#bdf7e6';
+        c.lineWidth = warm ? 1.65 : 1.1;
+        const intensity = warm ? 1 : 0.65;
+        // The first crest must clear the wings even on a narrow phone.
+        const crest = warm ? clamp(1 - (SNAKE_WARN - d) / 7) : 0;
+        glimmer(c, water.x, water.y, water.k * 1.8 + 12, warm ? '#ff843c' : '#72fff2', 0.32 * intensity);
+        for (let i = 0; i < 4; i++) {
+          const cycle = ((still ? 0.12 : age * 0.74) + i / 4) % 1;
+          c.globalAlpha = intensity * (1 - cycle) * (1 + crest * cycle);
           c.beginPath();
           c.ellipse(
-            o.x,
-            o.y + 3.29 * height * o.k,
-            o.k * (1.1 + cycle * 0.88),
-            o.k * (0.18 + cycle * 0.19),
+            water.x,
+            water.y,
+            water.k * (0.72 + cycle * 1.65 + crest * (0.7 + 1.65 * cycle)),
+            water.k * (0.12 + cycle * 0.34 + crest * 0.24),
             0,
             0,
             Math.PI * 2,
@@ -357,7 +385,7 @@ export class Cavern {
         h,
         o.k * 1.38 + 8,
         agitated ? '#ff3f23' : ping && d > SNAKE_WARN ? '#75fff2' : '#ff8647',
-        0.25 + 0.14 * strike,
+        surfaced * (0.25 + 0.14 * strike),
       );
       if (ping && d > 1.2) {
         // Project the exact low-altitude danger strip at the snake's depth.

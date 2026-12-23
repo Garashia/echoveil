@@ -6,26 +6,26 @@
     <meta name="theme-color" content="#010414" />
     <meta
       name="description"
-      content="真っ暗な洞窟を、耳で飛べ。反響で岩壁を探り、金色の蛾を集め、鷹の目を逃れるコウモリの探索ゲーム。"
+      content="闇を聴き、鷹をかわす。コウモリの背中から地底を飛ぶ、3Dエコーロケーション・ゲーム。"
     />
     <title>ECHOVEIL － エコーヴェイル</title>
     <link rel="icon" href="bat.svg" type="image/svg+xml" />
-    <link rel="preload" href="dot.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="style.css" />
-    <script defer src="game.js"></script>
+    <link rel="preload" href="cinzel.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="style.css?v=2" />
+    <script defer src="game.js?v=2"></script>
   </head>
   <body>
-    <main id="app">
+    <main id="app" class="home">
       <canvas id="cave" aria-hidden="true"></canvas>
       <canvas id="actors" aria-hidden="true"></canvas>
       <div id="loading" role="status">E C H O V E I L</div>
       <section id="title" aria-label="タイトル" hidden>
         <h1 aria-label="ECHOVEIL エコーヴェイル">
-          <canvas id="logo" aria-hidden="true"></canvas>
+          <strong>ECHOVEIL</strong>
           <span><i></i>エコーヴェイル<i></i></span>
         </h1>
         <div class="menu">
-          <button class="primary" id="start"><i class="play"></i><span>ゲームスタート</span></button>
+          <button class="primary" id="start"><i data-ico="Play"></i><span>飛行を始める</span></button>
           <button class="outline" id="guide"><i data-ico="BookOpen"></i>遊び方</button>
         </div>
         <div class="headphone"><i data-ico="Headphones"></i>ヘッドホン推奨</div>
@@ -35,7 +35,7 @@
         <div id="hud">
           <div class="stats">
             <div id="hearts" aria-label="体力"><i></i><i></i><i></i></div>
-            <div id="count"><canvas width="58" height="52"></canvas><b>0</b><span> / 5</span></div>
+            <div id="count"><i class="mothBadge"></i><b>0</b><span> / 5</span></div>
           </div>
           <div class="progress">
             <div><span id="stage"></span><time>00:00</time></div>
@@ -46,15 +46,24 @@
           <div></div>
           <span></span>
         </div>
+        <div id="cockpit">
+          <canvas id="scanner" width="320" height="304" aria-label="音で見つけた岩柱の断面"></canvas>
+          <div id="meter">
+            <header><i data-ico="AudioLines"></i><b>反響負荷</b><span>0</span><small>/ 100</small></header>
+            <div id="gauge"><i></i><b></b><em></em></div>
+            <footer></footer>
+          </div>
+        </div>
         <div id="tip" role="status"></div>
         <div id="desktop">
           <span><kbd>WASD</kbd> / <kbd>↑←↓→</kbd> 移動</span>
-          <span><kbd id="space">SPACE</kbd> 超音波</span>
+          <span><kbd>SPACE</kbd> 超音波</span><span><kbd>SHIFT</kbd> 減速</span>
           <span><kbd>ESC</kbd> ポーズ</span>
         </div>
         <div id="touch">
           <div id="stick" aria-hidden="true"><i></i></div>
-          <button id="pulse" aria-label="超音波を発射"><i data-ico="Radio"></i>超音波</button>
+          <button id="brake" aria-label="減速"><i data-ico="ChevronsDown"></i>減速</button
+          ><button id="pulse" aria-label="超音波を発射"><i data-ico="Radio"></i>超音波</button>
         </div>
       </section>
       <nav id="tools" hidden>

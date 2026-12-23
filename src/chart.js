@@ -1,84 +1,162 @@
-import { NEED } from './flight.js';
+import { section } from './levels.js';
+import { clamp } from './flight.js';
+import { reached } from './cavern.js';
 
-// Reconstruct just the parts touched by the expanding calls. The chart is
-// painted on demand when paused, without exposing the unvisited cave.
+// Horizontal travel is displayed as a ribbon in the pause menu. Obstacles
+// appear only inside footprints previously recorded by the bat's calls.
 export function drawChart(canvas, g) {
-  const c = canvas.getContext('2d');
-  const l = g.level,
-    w = l.length;
-  canvas.width = 1260;
-  canvas.height = 224;
-  c.scale(1260 / w, 224 / 740);
-  c.translate(0, 70);
-  c.fillStyle = '#010617';
-  c.fillRect(0, -70, w, 740);
-  c.fillStyle = '#192945';
-  for (let x = 60; x < w; x += 100) for (let y = 30; y < 600; y += 100) c.fillRect(x, y, 10, 10);
-  const visible = new Path2D();
-  for (const pulse of g.scanned.values()) {
-    const r = Math.min(464, 680 * (g.time - pulse.time));
-    visible.moveTo(pulse.x + r, pulse.y);
-    visible.arc(pulse.x, pulse.y, r, 0, Math.PI * 2);
+  const c = canvas.getContext('2d'),
+    l = g.level;
+  canvas.width = 1200;
+  canvas.height = 228;
+  c.scale(1200 / l.length, 1);
+  c.fillStyle = '#041017';
+  c.fillRect(0, 0, l.length, 228);
+  for (const w of g.memory) {
+    const r = Math.min(w.r, (g.time - w.time) * 52);
+    c.fillStyle = '#144256';
+    c.fillRect(w.s - r, 16, r * 2, 196);
   }
-  c.save();
-  c.clip(visible);
-  const cave = new Path2D();
-  const shape = (points) => {
-    cave.moveTo(points[0].x, points[0].y);
-    for (const p of points) cave.lineTo(p.x, p.y);
-    cave.closePath();
-  };
-  shape([...l.ceiling, ...[...l.floor].reverse()]);
-  l.islands.forEach(shape);
-  c.fillStyle = '#102f56';
-  c.fill(cave, 'evenodd');
-  c.lineWidth = 10;
-  c.strokeStyle = '#3da6d6';
-  c.stroke(cave);
-  for (const { from, to } of l.zones) {
-    c.fillStyle = '#d4311c55';
-    c.fillRect(from, 0, to - from, 600);
+  for (const z of l.zones) {
+    c.fillStyle = '#fb873f47';
+    c.fillRect(z.from, 16, z.to - z.from, 196);
   }
-  for (const { x, y, r } of l.cover) {
-    c.fillStyle = '#237dc8';
-    c.strokeStyle = '#84f9ff';
+  c.scale(l.length / 1200, 1);
+  const x = (s) => (1200 * s) / l.length;
+  for (const q of l.spires) {
+    if (!g.memory.some((w) => Math.abs(q.s - w.s) < Math.min(w.r, (g.time - w.time) * 52))) continue;
+    c.fillStyle = '#04151d';
+    const y = q.up ? 212 : 16;
     c.beginPath();
-    c.arc(x, y, r, 0, Math.PI * 2);
+    c.moveTo(x(q.s - q.r), y);
+    c.lineTo(x(q.s), y + ((q.up ? -1 : 1) * 95 * q.h) / section(l, q.s).ry);
+    c.lineTo(x(q.s + q.r), y);
     c.fill();
-    c.stroke();
-  }
-  for (const [i, p] of l.checkpoints.entries()) {
-    c.save();
-    c.translate(p.x, p.y);
-    c.rotate(Math.PI * 0.25);
-    c.fillStyle = i <= g.checkpoint ? '#c0fcff' : '#52b0ec';
-    c.fillRect(-29, -29, 58, 58);
-    c.restore();
   }
   for (const [i, m] of l.moths.entries()) {
+    if (
+      m.s > g.p.s + 18 &&
+      !g.memory.some((w) => Math.abs(m.s - w.s) < Math.min(w.r, (g.time - w.time) * 52))
+    )
+      continue;
+    c.fillStyle = g.taken.has(i) ? '#706345' : '#ffcf6e';
     c.beginPath();
-    c.arc(m.x, m.y, 33, 0, Math.PI * 2);
-    if (!g.taken.has(i)) {
-      c.fillStyle = '#ffcf55';
+    c.arc(x(m.s), 114 - (m.y - section(l, m.s).y) * 13, 10, 0, Math.PI * 2);
+    c.fill();
+  }
+  for (const q of l.checkpoints) {
+    c.save();
+    c.translate(x(q.s), 35);
+    c.rotate(Math.PI * 0.25);
+    c.fillStyle = '#9efbfc';
+    c.fillRect(-10, -10, 20, 20);
+    c.restore();
+  }
+  const ax = x(g.p.s),
+    ay = 114 - (90 * (g.p.y - section(l, g.p.s).y)) / section(l, g.p.s).ry;
+  c.fillStyle = '#ffffff7a';
+  c.fillRect(ax - 1.5, 0, 3, 228);
+  c.beginPath();
+  c.moveTo(ax + 22, ay);
+  c.lineTo(ax - 13, ay + 15);
+  c.lineTo(ax - 13, ay - 15);
+  c.closePath();
+  c.fillStyle = 'white';
+  c.fill();
+}
+
+// Cross-section of the next measured rock. Empty space is never invented
+// beyond the most recent return. The small white chevron is the player's track.
+export function radar(c, g) {
+  const { p, level: l } = g;
+  c.clearRect(0, 0, 320, 304);
+  c.save();
+  c.translate(160, 125);
+  const a = section(l, p.s),
+    ux = (p.x - a.x) / a.rx,
+    uy = (p.y - a.y) / a.ry;
+  const at = l.spires.find((q) => q.s >= p.s - 1.7);
+  const depth = at?.s ?? p.s;
+  const state = section(l, depth);
+  let show = false;
+  c.beginPath();
+  c.ellipse(0, 0, 134, 108, 0, 0, Math.PI * 2);
+  c.fillStyle = '#031119a6';
+  c.fill();
+  c.lineWidth = 2.6;
+  c.strokeStyle = '#bee3eb87';
+  c.stroke();
+  c.save();
+  c.clip();
+  c.fillStyle = '#9bcbd53b';
+  c.fillRect(0, -105, 1.8, 210);
+  c.fillRect(-132, 0, 264, 1.8);
+  if (g.inRed) {
+    c.fillStyle = '#59f3ff40';
+    c.fillRect(-134, 26, 268, 100);
+    c.fillStyle = '#74fff8';
+    c.fillRect(-134, 26, 268, 2);
+  } else if (at && !g.overload) {
+    for (const q of l.spires) {
+      if (Math.abs(q.s - depth) > 3) continue;
+      const sec = section(l, q.s);
+      const alpha = reached(g, { s: q.s, x: q.x, y: sec.y });
+      if (!alpha) continue;
+      show = true;
+      const x = ((q.x - sec.x) / sec.rx) * 134,
+        y = (-(q.y - sec.y) / sec.ry) * 108,
+        r = (q.r / sec.rx) * 134;
+      const tip = y + (((q.up ? -1 : 1) * q.h) / sec.ry) * 108;
+      c.globalAlpha = alpha;
+      c.beginPath();
+      c.moveTo(x - r * 1.15, y + (q.up ? 1 : -1) * 23);
+      c.lineTo(x, tip);
+      c.lineTo(x + r * 1.15, y + (q.up ? 1 : -1) * 23);
+      c.closePath();
+      c.fillStyle = '#80d4eaaa';
       c.fill();
-    } else {
-      c.strokeStyle = '#7d7354';
+      c.strokeStyle = '#b3f2ff';
+      c.lineWidth = 3;
       c.stroke();
     }
   }
+  c.globalAlpha = 1;
+  const gold = l.moths.find((m, i) => !g.taken.has(i) && m.s >= p.s && m.s - p.s < 19);
+  if (gold) {
+    const o = section(l, gold.s);
+    c.beginPath();
+    c.arc(((gold.x - o.x) / o.rx) * 134, ((o.y - gold.y) / o.ry) * 108, 8, 0, Math.PI * 2);
+    c.fillStyle = '#ffcd62';
+    c.fill();
+  }
   c.restore();
-  c.lineWidth = 14;
-  c.strokeStyle = g.taken.size >= NEED ? '#78f8ff' : '#6f788e';
-  c.strokeRect(l.goal.x - 30, l.goal.y - 52, 60, 104);
-  c.fillStyle = '#fff';
-  c.strokeStyle = '#02081e';
-  c.lineWidth = 16;
+  c.save();
+  c.translate(ux * 134, -uy * 108);
   c.beginPath();
-  c.moveTo(g.p.x + 64, g.p.y);
-  c.lineTo(g.p.x - 48, g.p.y - 53);
-  c.lineTo(g.p.x - 24, g.p.y);
-  c.lineTo(g.p.x - 48, g.p.y + 53);
+  c.moveTo(-15, 9);
+  c.lineTo(0, -11);
+  c.lineTo(15, 9);
+  c.lineTo(0, 3);
   c.closePath();
+  c.fillStyle = '#fff';
+  c.lineWidth = 4;
+  c.strokeStyle = '#03141f';
   c.stroke();
   c.fill();
+  c.restore();
+  c.textAlign = 'center';
+  c.fillStyle = '#dceff5';
+  c.font = '500 33px system-ui';
+  c.fillText(
+    g.inRed
+      ? g.hidden
+        ? '低空 • 安全'
+        : '低空へ ↓'
+      : show
+        ? '岩柱 ' + Math.max(0, Math.ceil(depth - p.s)) + ' m'
+        : '反響なし',
+    0,
+    161,
+  );
+  c.restore();
 }

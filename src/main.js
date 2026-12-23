@@ -10,16 +10,18 @@ import {
   Pause,
   X,
   Radio,
-  Move,
+  AudioLines,
+  Play,
+  ChevronsDown,
+  Diamond,
+  TriangleAlert,
   RotateCcw,
   Home,
 } from 'lucide';
-import { Flight, clamp, distance, HUNT_TIME, NEED, ECHO_TIME, timeString } from './flight.js';
+import { Flight, clamp, HUNT_TIME, timeString } from './flight.js';
 import { levels } from './levels.js';
 import { Cavern } from './cavern.js';
-import { Actors, titleArt, wordmark } from './art.js';
-import { drawMoth, drawBat, drawCrystal, drawHawk } from './sprites.js';
-import { drawChart } from './chart.js';
+import { drawChart, radar } from './chart.js';
 import { Sound } from './sound.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -35,7 +37,11 @@ const icons = {
   Pause,
   X,
   Radio,
-  Move,
+  AudioLines,
+  Play,
+  ChevronsDown,
+  Diamond,
+  TriangleAlert,
   RotateCcw,
   Home,
 };
@@ -46,49 +52,34 @@ const icon = (name) => {
 };
 function decorate() {
   $$('[data-ico]').forEach((i) => i.replaceWith(icon(i.dataset.ico)));
-  $$('[data-sprite]').forEach((i) => {
-    ({ moth: drawMoth, bat: drawBat, hawk: drawHawk, gem: drawCrystal })[i.dataset.sprite](
-      i.getContext('2d'),
-      40,
-      39,
-      i.dataset.sprite === 'gem' ? 46 : 78,
-      0,
-    );
-  });
 }
 const app = $('#app'),
   modal = $('#modal'),
   sound = new Sound(),
-  view = new Cavern($('#cave')),
-  c = $('#actors').getContext('2d');
+  view = new Cavern($('#cave'), $('#actors'));
 const keys = new Set();
-const cam = { x: 0, y: 0, s: 1, w: 0, h: 0 };
 let g = null,
-  actors,
   screen = 'title',
   clock = 0,
-  W,
-  H,
-  ratio,
-  picture = '',
   lastFrame = 0,
-  lastDraw = 0;
-let tip = '',
+  lastDraw = 0,
+  tip = '',
   tipUntil = 0,
-  tipColor = false,
-  lastCharge = '',
-  inputSince = 0,
-  moved = false,
-  usedEcho = false;
+  tipColor = false;
+let pressed = null,
+  stickID = null,
+  brakeID = null,
+  joyX = 0,
+  joyY = 0,
+  ready = true;
 const preferences = {
   sound: true,
-  assist: false,
-  repeat: false,
+  scanner: true,
   motion: !matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 let best = [null, null, null];
 try {
-  const data = JSON.parse(localStorage.getItem('echoveil-1'));
+  const data = JSON.parse(localStorage.getItem('echoveil-2'));
   if (data?.options)
     for (const key of Object.keys(preferences))
       if (typeof data.options[key] === 'boolean') preferences[key] = data.options[key];
@@ -96,13 +87,17 @@ try {
     best = best.map((_, i) => {
       const d = data.best[i];
       return Number.isFinite(d?.time) && Number.isInteger(d?.moths)
-        ? { time: d.time, moths: clamp(d.moths, 3, 5) }
+        ? {
+            time: d.time,
+            moths: clamp(d.moths, 0, 5),
+            stars: Number.isInteger(d.stars) ? clamp(d.stars, 0, 3) : 0,
+          }
         : null;
     });
 } catch {}
 function save() {
   try {
-    localStorage.setItem('echoveil-1', JSON.stringify({ options: preferences, best }));
+    localStorage.setItem('echoveil-2', JSON.stringify({ options: preferences, best }));
   } catch {}
 }
 function soundUI() {
@@ -117,8 +112,6 @@ const touch = () => app.classList.contains('touch');
 touchMode(matchMedia('(pointer:coarse)').matches || navigator.maxTouchPoints > 0);
 decorate();
 soundUI();
-wordmark($('#logo'));
-drawMoth($('#count canvas').getContext('2d'), 29, 26, 56, 0);
 $('#fullscreen').hidden = !document.fullscreenEnabled;
 $('#fullscreen').onclick = async () => {
   try {
@@ -180,6 +173,7 @@ function home() {
   closeModal();
   stopInput();
   g = null;
+  app.classList.add('home');
   screen = 'title';
   sound.setScene('title');
   $('#play').hidden = true;
@@ -187,7 +181,7 @@ function home() {
   $('#tools').hidden = false;
   $('#settings').hidden = false;
   $('#pause').hidden = true;
-  $('#start span').textContent = best[0] ? 'エリア選択' : 'ゲームスタート';
+  $('#start span').textContent = best[0] ? 'エリア選択' : '飛行を始める';
   resize();
 }
 function resume() {
@@ -204,25 +198,26 @@ function start(index) {
   screen = 'play';
   tip = '';
   tipUntil = 0;
-  lastCharge = '';
-  inputSince = 0;
-  moved = false;
-  usedEcho = false;
-  actors = new Actors();
+  tipColor = false;
+  ready = true;
+  app.classList.remove('home');
   sound.setScene('play');
   sound.play('start');
   g = new Flight(index, onEvent);
+  g.memory = [{ s: 0, r: 48, time: 0 }];
   $('#title').hidden = true;
   $('#play').hidden = false;
   $('#tools').hidden = false;
   $('#pause').hidden = false;
   $('#settings').hidden = true;
   $('#stage').innerHTML = '<b>AREA ' + num(index) + '</b>' + g.level.name;
-  $$('.track i').forEach(
-    (el, i) => (el.style.left = (100 * g.level.checkpoints[i].x) / g.level.length + '%'),
-  );
-  view.level(g.level, index);
-  sizeWorld(true);
+  $$('.track i').forEach((node) => node.remove());
+  for (const cp of g.level.checkpoints) {
+    const n = document.createElement('i');
+    n.style.left = (100 * cp.s) / g.level.length + '%';
+    $('.track').append(n);
+  }
+  view.level(g.level);
   updateHud();
   lastFrame = performance.now();
 }
@@ -231,6 +226,7 @@ function done() {
     old = best[i],
     end = i === levels.length - 1;
   best[i] = {
+    stars: Math.max(old?.stars || 0, g.awards.filter(Boolean).length),
     moths: Math.max(old?.moths || 0, g.taken.size),
     time: Math.min(old?.time || Infinity, g.time),
   };
@@ -263,9 +259,7 @@ function panel(id) {
   };
   const row = (sprite, title, detail) =>
     '<div class="row">' +
-    (icons[sprite]
-      ? '<i data-ico="' + sprite + '"></i>'
-      : '<canvas width="80" height="76" data-sprite="' + sprite + '"></canvas>') +
+    (icons[sprite] ? '<i data-ico="' + sprite + '"></i>' : '<i class="' + sprite + 'Badge"></i>') +
     '<div><b>' +
     title +
     '</b><small>' +
@@ -296,7 +290,11 @@ function panel(id) {
       '　 /　' +
       timeString(g.time) +
       '</small>' +
-      '<canvas id="chart" aria-label="超音波で調べた地図"></canvas><div class="legend"><span>➤ 現在地</span><span>● 未回収</span><span>◆ 水晶</span><span>□ 出口</span></div></div><div>' +
+      '<canvas id="chart" aria-label="超音波で調べた地図"></canvas><div class="legend"><span>➤ 現在地</span><span>● 蛾</span><span>◆ 復帰点</span><span>▨ 鷹の縄張り</span></div><small>静かな飛行　累計負荷 ' +
+      g.totalNoise +
+      ' / ' +
+      g.quietGoal +
+      '</small></div><div>' +
       button('飛行を再開', resume, 'primary') +
       button('遊び方', () => panel('guide'), 'outline', 'BookOpen') +
       button('設定', () => panel('options'), 'outline', 'Settings') +
@@ -308,35 +306,45 @@ function panel(id) {
       heading('HOW TO PLAY', '遊び方') +
       row(
         'bat',
-        '洞窟を右へ飛ぶ',
+        '自動で前進。岩をよけて出口へ',
         touch()
-          ? '左スティックを倒して移動。指を離すとその場で止まります。'
-          : '矢印キーか WASD で移動。キーを離すとその場で止まります。',
+          ? '左スティックで上下左右へ。右の減速を押し続けると速度が半分になります。'
+          : '矢印キーか WASD で上下左右へ。Shift を押し続けると速度が半分になります。',
       ) +
       row(
         'Radio',
-        '超音波で道を探す',
-        (touch() ? '右の超音波ボタン' : 'スペースキー') + 'で岩壁が浮かびます。長押しで連射できます。',
+        '超音波は離した瞬間に1発',
+        (touch() ? '右の超音波ボタン' : 'スペースキー') +
+          'を短く押すと20 m（負荷＋24）、0.55秒以上で48 m（＋60）。断面図の白い印が自分です。',
       ) +
-      row('moth', '金色の蛾を集める', '5匹中3匹で右端の出口が開きます。1匹ごとに体力が1つ回復。') +
       row(
-        'gem',
-        '水晶で全回復',
-        '岩にぶつかると体力が1つ減ります。体力が尽きると最後に通過した水晶から再開。集めた蛾は残ります。',
+        'TriangleAlert',
+        '負荷100で体力を1つ失う',
+        '3秒間、超音波も使えません。0.8秒鳴かずにいると負荷が下がり始めます。',
       ) +
       row(
         'hawk',
-        '赤い空では青い輪へ',
-        '姿をさらすと2.7秒で鷹に連れ去られます。青い輪に入ると追跡がリセットされます。',
+        '鷹が来たら低空へ',
+        '天窓の下では負荷40を超えると追跡開始。2.4秒以内に青い帯まで降りるか、縄張りを抜けましょう。',
+      ) +
+      row('moth', '金色の蛾で体力＋1、負荷−20', '5匹すべてに挑戦するか、安全な道を選ぶかは自由です。') +
+      row(
+        'Diamond',
+        '水晶を通過して復帰点を更新',
+        '岩にぶつかると体力−1。体力が尽きるか鷹に捕まると、蛾を保持して最後の復帰点へ戻ります。',
+      ) +
+      row(
+        'AudioLines',
+        '星を3つ集める',
+        '蛾の全回収、無傷、静かな飛行で各1つ。静かな飛行には、過負荷や復帰をせず、地図にある累計負荷の目標以内でクリアしましょう。',
       ) +
       button(g ? '戻る' : '閉じる', back, 'primary');
   } else if (id === 'options') {
     html =
       heading('SETTINGS', '設定') +
       setting('sound', 'サウンド', '音楽と効果音を再生') +
-      setting('repeat', '自動ソナー', '一定間隔で超音波を発射') +
-      setting('assist', '地形ガイド', '反響が消えた後も岩壁を薄く表示') +
-      setting('motion', '背景アニメーション', '光の粒や水面を動かす') +
+      setting('scanner', '断面図', '超音波の届いた岩柱と低空の目安を表示') +
+      setting('motion', '演出', '光の粒や衝突時の揺れを表示') +
       button('決定', back, 'primary');
   } else if (id === 'maps') {
     html =
@@ -345,7 +353,12 @@ function panel(id) {
         .map((l, i) => {
           const open = i === 0 || best[i - 1];
           const info = best[i]
-            ? '金色の蛾 ' + best[i].moths + '/5　最速 ' + timeString(best[i].time)
+            ? '★'.repeat(best[i].stars) +
+              '☆'.repeat(3 - best[i].stars) +
+              '　蛾 ' +
+              best[i].moths +
+              '/5　最速 ' +
+              timeString(best[i].time)
             : l.subtitle;
           return open
             ? button('0' + (i + 1) + '　' + l.name, () => start(i), !best[i] ? 'primary' : 'outline') +
@@ -359,29 +372,43 @@ function panel(id) {
   } else if (id === 'credits') {
     html =
       heading('CREDITS', 'クレジット') +
-      '<p>ECHOVEIL　/　エコーヴェイル<br>キャラクターはドット絵、音楽と効果音は Web Audio によるオリジナルです。洞窟背景は OpenAI の画像生成を使用しました。</p>' +
-      '<p>Three.js　·　simplex-noise　·　Alea<br>Lucide　·　DotGothic16</p>' +
-      '<a href="licenses.txt" target="_blank" rel="noopener">OSS ライセンス</a>　<a href="https://github.com/Garashia/echoveil" target="_blank" rel="noopener">GitHub</a>' +
+      '<p>ECHOVEIL　/　エコーヴェイル<br>生き物と洞窟をコードで造形し、音楽と効果音を Web Audio で合成しています。タイトル背景は OpenAI の画像生成を使用しました。</p>' +
+      '<p>岩肌　Rock Face 03（CC0）<br>Dario Barresi · Rico Cilliers / Poly Haven</p><p>Three.js　·　simplex-noise　·　Alea<br>Lucide　·　Cinzel</p>' +
+      '<a href="licenses.txt" target="_blank" rel="noopener">素材・OSS ライセンス</a>　<a href="https://github.com/Garashia/echoveil" target="_blank" rel="noopener">GitHub</a>' +
       button('閉じる', back, 'primary');
   } else if (result) {
     const end = id === 'end',
       all = best.reduce((v, d) => v + (d?.moths || 0), 0);
     html =
+      '<div>' +
       heading(end ? 'ALL CLEAR' : 'AREA CLEAR', end ? '夜明けの空へ' : g.level.name + '　踏破') +
       '<div class="award">' +
       Array.from(
         { length: 5 },
-        (_, i) =>
-          '<canvas data-sprite="moth" width="80" height="76" class="' +
-          (i < g.taken.size ? 'gold' : 'empty') +
-          '"></canvas>',
+        (_, i) => '<i class="mothBadge ' + (i < g.taken.size ? 'gold' : 'empty') + '"></i>',
       ).join('') +
       '</div>' +
-      stat('金色の蛾', g.taken.size + ' / 5') +
+      '<div class="medals">' +
+      g.awards
+        .map(
+          (star, i) =>
+            '<span class="' +
+            (star ? 'win' : '') +
+            '">' +
+            (star ? '★' : '☆') +
+            ' ' +
+            ['全回収', '無傷', '静かな飛行'][i] +
+            '</span>',
+        )
+        .join('') +
+      '</div>' +
+      stat('累計負荷', g.totalNoise + ' / ' + g.quietGoal) +
       stat('飛行時間', timeString(g.time)) +
+      stat('発射 / 過負荷', g.pingCount + ' 回 / ' + g.overloadCount + ' 回') +
       stat('復帰した回数', g.losses + ' 回') +
       (end ? stat('全エリアの最高記録', all + ' / 15') : '') +
       (end && all === 15 ? '<small>すべての蛾を見つけました！</small>' : '') +
+      '</div><div class="resultActions">' +
       (end
         ? button(
             'エリア選択',
@@ -394,7 +421,8 @@ function panel(id) {
           )
         : button('次のエリアへ', () => start(g.index + 1), 'primary')) +
       button('もう一度飛ぶ', () => start(g.index), 'outline', 'RotateCcw') +
-      button('タイトルに戻る', home, 'subtle');
+      button('タイトルに戻る', home, 'subtle') +
+      '</div>';
   }
   $('#story').innerHTML = html;
   if (id === 'pause') drawChart($('#chart'), g);
@@ -420,280 +448,277 @@ function notify(text, seconds = 1.8, warning = false) {
   tipColor = warning;
   tipUntil = g.time + seconds;
 }
-function onEvent(name, p, n) {
-  if (name === 'echo') {
-    if (!n) {
-      usedEcho = true;
-      sound.play('echo');
-    }
-    return;
-  }
+function onEvent(name, p, extra) {
+  if (name === 'startEcho') return;
   if (name === 'clear') {
     done();
     return;
   }
-  if (name === 'respawn') {
-    sound.setScene('play');
-    actors = new Actors();
-    sizeWorld(true);
-    notify(g.checkpoint < 0 ? 'スタート地点から再開' : '水晶から再開');
-    return;
+  if (name === 'echo' || name === 'respawn') {
+    g.memory.push({ s: p.s, time: g.time, r: extra || name === 'respawn' ? 48 : 20 });
+    // Retain one footprint per metre and reach even on long sessions.
+    if (g.memory.length > 300)
+      g.memory = Array.from(new Map(g.memory.map((w) => [Math.round(w.s) + ':' + w.r, w])).values());
   }
-  if (name === 'crash' || name === 'caught') {
-    sound.setScene('caught');
-    sound.play('caught');
-    actors.burst(p, '#ff8877');
-    notify(name === 'caught' ? '鷹に連れ去られた！' : '体力が尽きた', 2.2, true);
+  sound.play(name === 'echo' && extra ? 'strong' : name);
+  if (name === 'overload' || name === 'wall') {
+    view.damage = 1;
+    notify(name === 'overload' ? '過負荷　体力 −1' : '岩に衝突　体力 −1', 1.4, true);
+  }
+  if (name === 'caught' || name === 'crash') {
     stopInput();
-    return;
+    notify(name === 'caught' ? '鷹に連れ去られた…' : '翼が力尽きた…', 2.1, true);
   }
-  sound.play(name);
-  if (name === 'moth') {
-    actors.burst(p, '#ffe385');
-    notify(
-      n === 5
-        ? '金色の蛾をすべて集めた！'
-        : n < NEED
-          ? 'あと ' + (NEED - n) + ' 匹で出口が開く'
-          : '金色の蛾　' + n + ' / 5',
-    );
+  if (name === 'respawn') notify(g.checkpoint < 0 ? 'もう一度、闇の中へ' : '復帰点から再開');
+  if (name === 'moth' || name === 'crystal') {
+    const gold = name === 'moth';
+    notify(gold ? '金色の蛾　体力回復・負荷軽減' : '復帰点を更新', 1.6);
+    if (preferences.motion) view.flare(p, gold ? '#ffdb83' : '#7ceaff');
   }
-  if (name === 'wall') {
-    actors.burst(p, '#91ecff');
-    notify('岩に衝突　−1', 1.1, true);
-  }
-  if (name === 'open') notify('出口が開いた！　右へ進もう →', 2.5);
-  if (name === 'crystal') {
-    actors.burst(p, '#8affff');
-    notify('水晶を通過　体力全回復');
-  }
-  if (name === 'warn' || name === 'shelter') tipUntil = 0;
+  if (name === 'shelter') notify('鷹を振り切った', 1.5);
 }
-
-let stickID = null,
-  pulseID = null,
-  baseX = 0,
-  baseY = 0,
-  joyX = 0,
-  joyY = 0;
-const knob = $('#stick i'),
-  stick = $('#stick');
-function releaseStick() {
-  stickID = null;
-  joyX = joyY = 0;
-  knob.style.transform = '';
-  stick.style.left = stick.style.top = stick.style.bottom = '';
-}
+const stick = $('#stick'),
+  pulse = $('#pulse'),
+  brake = $('#brake');
+const hold = () => (pressed === null ? 0 : clamp((performance.now() - pressed.time) / 550));
 function stopInput() {
   keys.clear();
-  pulseID = null;
-  releaseStick();
+  joyX = joyY = 0;
+  stickID = brakeID = pressed = null;
+  $('#stick i').style.transform = '';
+  brake.classList.remove('on');
+  pulse.classList.remove('on');
 }
-function aim(e) {
-  if (e.pointerId !== stickID) return;
-  const dx = e.clientX - baseX,
-    dy = e.clientY - baseY;
-  const len = Math.hypot(dx, dy) || 0.01,
-    range = stick.offsetWidth * 0.32;
-  const v = clamp((len - 3) / (range - 3));
-  joyX = (dx * v) / len;
-  joyY = (dy * v) / len;
-  knob.style.transform = 'translate(' + joyX * range + 'px,' + joyY * range + 'px)';
+function press(id) {
+  if (screen !== 'play' || pressed || g.fall || g.overload) return;
+  ready = false;
+  pressed = { id, time: performance.now() };
+  pulse.classList.add('on');
 }
-$('#play').addEventListener('pointerdown', (e) => {
-  if (screen !== 'play' || g.fall || e.button !== 0) return;
-  if (e.target.closest('#pulse') || e.clientX > W * 0.55) {
-    if (pulseID !== null) return;
-    pulseID = e.pointerId;
-    g.echo();
-  } else {
-    if (stickID !== null) return;
-    stickID = e.pointerId;
-    const r = stick.getBoundingClientRect();
-    baseX = r.left + r.width / 2;
-    baseY = r.top + r.height / 2;
-    if (!touch() || Math.hypot(e.clientX - baseX, e.clientY - baseY) > r.width * 0.64) {
-      baseX = e.clientX;
-      baseY = e.clientY;
-      stick.style.left = baseX - r.width / 2 + 'px';
-      stick.style.top = baseY - r.height / 2 + 'px';
-      stick.style.bottom = 'auto';
-    }
-    aim(e);
-  }
-  e.currentTarget.setPointerCapture(e.pointerId);
-  e.preventDefault();
-});
-$('#play').addEventListener('pointermove', aim);
-for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-  $('#play').addEventListener(event, (e) => {
-    if (e.pointerId === stickID) releaseStick();
-    if (e.pointerId === pulseID) pulseID = null;
-  });
+function release(id, cancel = false) {
+  if (pressed?.id !== id) return;
+  const strong = hold() >= 1;
+  pressed = null;
+  pulse.classList.remove('on');
+  if (!cancel && screen === 'play') g.echo(strong);
 }
-const motion = ['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'KeyW', 'KeyA', 'KeyS', 'KeyD'];
-window.addEventListener('keydown', (e) => {
-  sound.unlock();
-  if (modal.open) return;
-  if (
-    screen === 'title' &&
-    ['Enter', 'Space'].includes(e.code) &&
-    !e.repeat &&
-    !document.activeElement?.closest('button')
-  ) {
+function steer(e) {
+  if (stickID !== e.pointerId) return;
+  const b = stick.getBoundingClientRect(),
+    x = e.clientX - b.left - b.width / 2,
+    y = e.clientY - b.top - b.height / 2;
+  const d = Math.hypot(x, y),
+    rad = b.width * 0.33,
+    mag = clamp((d / rad - 0.08) / 0.92) / Math.max(1, d);
+  joyX = x * mag;
+  joyY = -y * mag;
+  $('#stick i').style.transform = 'translate(' + joyX * rad + 'px,' + -joyY * rad + 'px)';
+}
+stick.onpointermove = steer;
+for (const el of [stick, pulse, brake]) {
+  el.oncontextmenu = (e) => e.preventDefault();
+  el.onpointerdown = (e) => {
+    if (screen !== 'play' || e.button !== 0 || g.fall) return;
     e.preventDefault();
-    $('#start').click();
-    return;
-  }
-  if (screen !== 'play' || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.code === 'Escape' || e.code === 'KeyP') {
-    if (!e.repeat) {
-      e.preventDefault();
-      panel('pause');
+    sound.unlock();
+    el.setPointerCapture(e.pointerId);
+    if (el === pulse) press(e.pointerId);
+    if (el === stick && stickID === null) {
+      ready = false;
+      stickID = e.pointerId;
+      steer(e);
     }
+    if (el === brake && brakeID === null) {
+      ready = false;
+      brakeID = e.pointerId;
+      brake.classList.add('on');
+    }
+  };
+  el.onlostpointercapture =
+    el.onpointercancel =
+    el.onpointerup =
+      (e) => {
+        if (e.pointerId === stickID) {
+          stickID = null;
+          joyX = joyY = 0;
+          $('#stick i').style.transform = '';
+        }
+        if (e.pointerId === brakeID) {
+          brakeID = null;
+          brake.classList.remove('on');
+        }
+        release(e.pointerId, e.type !== 'pointerup');
+      };
+}
+const moves = [
+  'KeyW',
+  'KeyA',
+  'KeyS',
+  'KeyD',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'ShiftLeft',
+  'ShiftRight',
+];
+window.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!e.repeat) sound.unlock();
+  if (modal.open) return;
+  if (screen === 'title' && e.code === 'Enter' && !e.target.closest('button')) {
+    e.preventDefault();
+    if (!e.repeat) $('#start').click();
     return;
   }
-  if (motion.includes(e.code) || e.code === 'Space') {
+  if (screen !== 'play') return;
+  if (e.code === 'Escape' || e.code === 'KeyP') {
+    e.preventDefault();
+    if (!e.repeat) panel('pause');
+    return;
+  }
+  if (e.code === 'Space' || moves.includes(e.code)) {
     e.preventDefault();
     if (e.repeat || g.fall) return;
     touchMode(false);
-    keys.add(e.code);
-    if (e.code === 'Space') g.echo();
+    if (e.code === 'Space') press('key');
+    else {
+      ready = false;
+      keys.add(e.code);
+    }
   }
 });
-window.addEventListener('keyup', (e) => keys.delete(e.code));
-function suspend() {
+window.addEventListener('keyup', (e) => {
+  keys.delete(e.code);
+  if (e.code === 'Space') release('key');
+});
+function interrupt() {
   stopInput();
   if (screen === 'play') panel('pause');
 }
-window.addEventListener('blur', suspend);
+window.addEventListener('blur', interrupt);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) suspend();
+  if (document.hidden) interrupt();
 });
-function step(dt) {
-  const held = (a, b) => Number(keys.has(a) || keys.has(b));
-  const dx = joyX + held('KeyD', 'ArrowRight') - held('KeyA', 'ArrowLeft');
-  const dy = joyY + held('KeyS', 'ArrowDown') - held('KeyW', 'ArrowUp');
-  if (dx || dy) {
-    if (!moved) inputSince = g.time;
-    moved = true;
-  }
-  g.step(
-    dt,
-    dx,
-    dy,
-    pulseID !== null ||
-      keys.has('Space') ||
-      (preferences.repeat && (!g.waves.length || g.waves[0].age >= 1.35)),
-  );
-  sound.setDanger(g.danger / HUNT_TIME);
-  cam.x += (targetCamera() - cam.x) * (1 - Math.exp(-dt * 6));
-}
-const textIfChanged = (element, value) => {
-  if (element.textContent !== value) element.textContent = value;
-};
-function updateHud() {
-  const n = g.taken.size,
-    red = g.inRed && !g.fall,
-    l = g.level;
-  textIfChanged($('#count b'), String(n));
-  textIfChanged($('time'), timeString(g.time));
-  $$('#hearts i').forEach((i, k) => i.classList.toggle('lost', k >= g.hearts));
-  const position = ((g.p.x / l.length) * 100).toFixed(2) + '%';
-  $('.track span').style.width = position;
-  $('.track em').style.left = position;
-  $$('.track i').forEach((i, k) => (i.style.backgroundColor = k <= g.checkpoint ? '#8dfbff' : ''));
-  $('#zone').hidden = !red;
-  if (red) {
-    $('#zone').classList.toggle('safe', g.hidden);
-    textIfChanged(
-      $('#zone div'),
-      g.hidden ? '青い輪の中　安全' : '鷹が接近！　青い輪へ　' + (HUNT_TIME - g.danger).toFixed(1) + ' 秒',
-    );
-    $('#zone span').style.transform = 'scaleX(' + clamp(1 - g.danger / HUNT_TIME) + ')';
-  }
-  let msg = '',
-    warn = false;
-  if (g.time < tipUntil) {
-    msg = tip;
-    warn = tipColor;
-  } else if (!red) {
-    if (distance(g.p, l.goal) < 182 && n < NEED) {
-      msg = '出口は閉じている　← あと ' + (NEED - n) + ' 匹';
-      warn = true;
-    } else if ((!moved && g.time < 3.2) || (moved && g.time - inputSince < 2.3 && n === 0 && g.time < 3))
-      msg = l.subtitle;
-    else if (!moved)
-      msg = touch() ? '左スティックで移動　右ボタンで超音波' : '矢印キーで移動　スペースで超音波';
-    else if (!usedEcho && g.time > 3.2)
-      msg = touch() ? '右の超音波ボタンを長押し' : 'スペース長押しで超音波を連射';
-    else if (l.zones.some((z) => z.from > g.p.x && z.from - g.p.x < 240)) {
-      msg = 'この先は鷹の縄張り　青い輪へ';
-      warn = true;
-    }
-  }
-  textIfChanged($('#tip'), msg);
-  $('#tip').classList.toggle('warn', warn);
-  const charge = Math.round((1 - g.cooldown / ECHO_TIME) * 100) + '%';
-  if (lastCharge !== charge) {
-    $('#pulse').style.setProperty('--charge', charge);
-    lastCharge = charge;
-  }
-}
-function targetCamera() {
-  const x = g.p.x - cam.w * 0.355 + g.p.vx * 0.135;
-  return clamp(x, 0, Math.max(0, g.level.length - cam.w));
-}
-function sizeWorld(snap) {
-  cam.s = Math.min(H / 600, W / 510);
-  cam.w = W / cam.s;
-  cam.h = H / cam.s;
-  cam.y = 300 - cam.h * 0.5 + (H > W ? Math.min(42, (cam.h - 600) * 0.13) : 0);
-  if (snap && g) cam.x = targetCamera();
-}
-const images = {};
 function resize() {
-  W = app.clientWidth;
-  H = app.clientHeight;
-  ratio = clamp(devicePixelRatio, 1, Math.min(2, 2100 / Math.max(W, H)));
-  c.canvas.width = Math.round(W * ratio);
-  c.canvas.height = Math.round(H * ratio);
-  c.setTransform(ratio, 0, 0, ratio, 0, 0);
-  const factor = Math.min(1.4, 1550 / Math.max(W, H), devicePixelRatio);
-  view.resize(Math.floor(W * factor), Math.floor(H * factor));
-  sizeWorld(true);
-  releaseStick();
-  const name = !g && W <= H ? 'deep.webp' : 'cave.webp';
-  if (name !== picture) {
-    picture = name;
-    if (images[name]?.naturalWidth) view.background(images[name]);
-    else {
-      const img = (images[name] = new Image());
-      img.onload = () => {
-        if (picture === name) view.background(img);
-      };
-      img.src = name;
-    }
-  }
-}
-function frame(now) {
-  const dt = clamp((now - lastFrame) / 1000, 0, 0.1);
-  lastFrame = now;
-  if (!g) clock += dt;
-  requestAnimationFrame(frame);
-  if (document.hidden) return;
-  if (g && screen === 'play') {
-    for (let left = dt; left > 0 && screen === 'play'; left -= 1 / 120) step(Math.min(1 / 120, left));
-    updateHud();
-  } else if (now - lastDraw < (g ? 150 : 30)) return;
-  lastDraw = now;
-  if (g && screen === 'play') clock += dt;
-  view.draw(preferences.motion ? clock : 0, g, cam, preferences.assist);
-  c.clearRect(0, 0, W, H);
-  if (g) actors.paint(c, g, cam, clock, screen === 'play' ? dt : 0, !preferences.motion);
-  else titleArt(c, W, H, clock, !preferences.motion);
+  if (!g) view.resolution = 1;
+  view.resize(app.clientWidth, app.clientHeight);
+  lastDraw = -1000;
 }
 window.addEventListener('resize', resize);
+const scanner = $('#scanner').getContext('2d');
+const write = (sel, text) => {
+  const el = $(sel);
+  if (el.textContent !== String(text)) el.textContent = text;
+};
+function updateHud() {
+  const { noise: n, danger, inRed, hidden, level, p, fall } = g;
+  const q = hold(),
+    cost = q >= 1 ? 60 : 24,
+    forecast = n + cost,
+    hot = forecast >= 100;
+  const meter = $('#meter'),
+    gauge = $('#gauge');
+  write('time', timeString(g.time));
+  write('#count b', g.taken.size);
+  $$('#hearts i').forEach((heart, i) => heart.classList.toggle('off', i >= g.hearts));
+  $('.track span').style.width = (100 * p.s) / level.length + '%';
+  $('.track em').style.left = (100 * p.s) / level.length + '%';
+  write('#meter header span', Math.ceil(n));
+  $('#gauge i').style.width = n + '%';
+  $('#gauge b').style.left = n + '%';
+  $('#gauge b').style.width = Math.min(cost, 100 - n) + '%';
+  gauge.classList.toggle('alert', hot || (inRed && !hidden && forecast > 40));
+  meter.classList.toggle('over', !!g.overload);
+  meter.classList.toggle('warn', !!danger || n > 75);
+  const hints = g.overload
+    ? '発射不能　' + g.overload.toFixed(1) + ' 秒'
+    : g.cooldown
+      ? '反響を受信中'
+      : hot
+        ? '次の発射で過負荷　−1 ♥'
+        : q >= 1
+          ? '強音　48 m　＋60'
+          : pressed
+            ? '短音　20 m　＋24'
+            : '短押し ＋24　長押し ＋60';
+  write('#meter footer', hints);
+  pulse.style.setProperty('--arc', q * 360 + 'deg');
+  pulse.classList.toggle('charged', q >= 1);
+  pulse.classList.toggle('locked', !!g.overload);
+  $('#scanner').hidden = !preferences.scanner;
+  if (preferences.scanner) radar(scanner, g);
+  const upcoming = level.zones.find((z) => z.from > p.s && z.from - p.s < 26);
+  const zone = $('#zone');
+  zone.hidden = !!fall || (!upcoming && !inRed);
+  zone.className = danger ? 'danger' : hidden ? 'safe' : '';
+  if (!zone.hidden) {
+    write(
+      '#zone div',
+      danger
+        ? '鷹が接近　↓ 低空へ'
+        : hidden
+          ? '低空飛行　安全'
+          : inRed
+            ? '鷹の縄張り'
+            : '鷹の縄張りまで ' + Math.ceil(upcoming.from - p.s) + ' m',
+    );
+    write(
+      '#zone span',
+      danger
+        ? '捕獲まで ' + (HUNT_TIME - danger).toFixed(1) + ' 秒'
+        : hidden
+          ? '負荷40以下で上昇'
+          : '負荷40以下を保つか、低く飛ぼう',
+    );
+  }
+  let text = ready
+    ? touch()
+      ? '左スティックで飛行開始'
+      : '方向キーで飛行開始　·　スペースで超音波'
+    : g.time < tipUntil
+      ? tip
+      : '';
+  if (!ready && !text && g.time > 2.35 && g.time < 5 && !g.pingCount)
+    text = touch() ? '超音波を押して離す' : 'スペースを押して離す';
+  if (!ready && !text && !g.fall && g.time > 5 && g.time < 8 && !g.pingCount)
+    text = '長押しで48 m　負荷100で体力 −1';
+  if (pressed)
+    text = hot
+      ? '離すと過負荷！　回復を待とう'
+      : q >= 1
+        ? '強音　48 m　離して発射'
+        : '短音　20 m　長押しで強音';
+  $('#tip').classList.toggle('warning', pressed ? hot : tipColor && !ready && g.time < tipUntil);
+  write('#tip', text);
+  sound.setDanger(danger / HUNT_TIME);
+}
+const key = (a, b) => +(keys.has(a) || keys.has(b));
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (document.hidden) return;
+  const dt = clamp((now - lastFrame) * 0.001, 0, 0.1);
+  lastFrame = now;
+  if (screen !== 'play' && now - lastDraw < (g ? 1000 : 32)) return;
+  lastDraw = now;
+  if (screen === 'play') {
+    if (!ready) view.adjust(dt);
+    g.braking = brakeID !== null || !!key('ShiftLeft', 'ShiftRight');
+    if (ready) {
+      g.waves[0].age = Math.min(0.92, g.waves[0].age + dt);
+      g.memory[0].time = -g.waves[0].age;
+    } else
+      g.step(
+        dt,
+        joyX + key('ArrowRight', 'KeyD') - key('ArrowLeft', 'KeyA'),
+        joyY + key('ArrowUp', 'KeyW') - key('ArrowDown', 'KeyS'),
+        g.braking,
+      );
+    updateHud();
+  }
+  if (!g || screen === 'play') clock += dt;
+  view.draw(clock, g, dt, !preferences.motion);
+}
 home();
 $('#loading').hidden = true;
-requestAnimationFrame(frame);
+requestAnimationFrame(loop);

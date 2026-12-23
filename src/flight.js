@@ -1,162 +1,271 @@
-import { levels, blocked } from './levels.js';
+import { levels, section } from './levels.js';
 
 export const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
-export const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-export const ECHO_TIME = 0.64,
-  HUNT_TIME = 2.7,
-  NEED = 3;
-export const inZone = (level, x) => level.zones.some((z) => x >= z.from && x <= z.to);
-export const sheltered = (level, p) => level.cover.some((h) => distance(h, p) <= h.r);
-export const timeString = (t) =>
-  Math.floor(t / 60)
-    .toString()
-    .padStart(2, '0') +
-  ':' +
-  (Math.floor(t) % 60).toString().padStart(2, '0');
+export const timeString = (seconds) =>
+  [Math.floor(seconds / 60), Math.floor(seconds) % 60].map((n) => String(n).padStart(2, '0')).join(':');
 
-// Simulation operates entirely in map coordinates. UI, audio and drawing subscribe
-// to discrete game events, so that the same routes can be replayed without a DOM.
+export const HUNT_TIME = 2.4;
+const BAT = 0.38;
+const EPS = 1e-8;
+const countdown = (t, dt) => (t <= dt + EPS ? 0 : t - dt);
+
+// At a fixed depth and height a cone blocks a horizontal interval. Offset
+// the sloped face along its normal by the bat radius and round the tip.
+function halfWidth(rock, s, y) {
+  const height = (y - rock.y) * (rock.up ? 1 : -1);
+  const ds = s - rock.s;
+  if (height > rock.h + BAT || Math.abs(ds) > rock.r + BAT) return 0;
+  const slope = rock.r / rock.h;
+  const normal = Math.hypot(1, slope);
+  let radiusSq;
+  if (height > rock.h + (BAT * slope) / normal) {
+    radiusSq = BAT * BAT - (height - rock.h) ** 2;
+  } else {
+    const radius = Math.min(rock.r + BAT, (rock.h - height) * slope + BAT * normal);
+    radiusSq = radius * radius;
+  }
+  return Math.sqrt(Math.max(0, radiusSq - ds * ds));
+}
+
+// Find a clear position at the current depth. Checking the other cone as
+// well prevents a slide out of one spire pushing the bat into its neighbour.
+function slidePast(p, c, rocks) {
+  let best = Infinity,
+    tx = p.x,
+    ty = p.y;
+  function candidate(y) {
+    const fraction = (y - c.y) / (c.ry - BAT);
+    if (Math.abs(fraction) > 1) return;
+    const w = (c.rx - BAT) * Math.sqrt(1 - fraction ** 2);
+    const min = c.x - w,
+      max = c.x + w;
+    let left = clamp(p.x, min, max),
+      right = left;
+    for (let pass = 0; pass < rocks.length; ++pass) {
+      for (const rock of rocks) {
+        const width = halfWidth(rock, p.s, y);
+        if (Math.abs(left - rock.x) < width) left = rock.x - width - EPS;
+        if (Math.abs(right - rock.x) < width) right = rock.x + width + EPS;
+      }
+    }
+    if (left < min && right > max) return;
+    const x = right > max || (left >= min && p.x - left < right - p.x) ? left : right;
+    const cost = (x - p.x) ** 2 + (y - p.y) ** 2;
+    if (cost < best) {
+      best = cost;
+      tx = x;
+      ty = y;
+    }
+  }
+  candidate(p.y);
+  for (let d = 0.08; d < 2 * c.ry && d * d < best; d += 0.08) {
+    candidate(p.y + d);
+    candidate(p.y - d);
+  }
+  slide(p, tx, ty);
+}
+
+function slide(p, x, y) {
+  const dx = x - p.x,
+    dy = y - p.y;
+  const length = Math.hypot(dx, dy);
+  if (length < EPS) return;
+  const inward = Math.min(0, (p.vx * dx + p.vy * dy) / length);
+  p.vx -= (inward * dx) / length;
+  p.vy -= (inward * dy) / length;
+  p.x = x;
+  p.y = y;
+}
+
 export class Flight {
   constructor(index, emit = () => {}) {
     this.index = index;
     this.level = levels[index];
     this.emit = emit;
-    this.time = 0;
-    this.losses = 0;
     this.checkpoint = -1;
     this.taken = new Set();
-    this.scanned = new Map();
+    this.time = 0;
+    this.losses = 0;
+    this.pingCount = this.totalNoise = this.hits = 0;
+    this.quietGoal = [300, 390, 480][index];
+    this.overloadCount = 0;
     this.ended = false;
     this.respawn();
   }
+
+  get awards() {
+    return [
+      this.taken.size === 5,
+      !this.losses && !this.hits && !this.overloadCount,
+      this.totalNoise <= this.quietGoal && !this.overloadCount && !this.losses,
+    ];
+  }
+
   respawn() {
-    this.p = { ...(this.level.checkpoints[this.checkpoint] || this.level.spawn), vx: 0, vy: 0 };
+    const { x, y } = section(this.level, 0);
+    const start = this.level.checkpoints[this.checkpoint] ?? { s: 0, x, y };
+    this.p = { ...start, vx: 0, vy: 0 };
     this.hearts = 3;
     this.invincible = 1;
-    this.danger = 0;
-    this.stun = 0;
-    this.inRed = false;
-    this.hidden = false;
+    this.touched = new Set();
+    this.noise = this.cooldown = this.overload = this.quiet = this.danger = 0;
+    this.inRed = this.hidden = false;
     this.fall = null;
-    this.waves = [];
-    this.cooldown = 0;
-    this.echo(true);
+    this.waves = [{ ...start, age: 0, strong: true }];
+    this.emit('startEcho', this.p, true);
   }
-  echo(auto = false) {
-    if (this.cooldown > 0 || this.fall || this.ended) return false;
-    this.cooldown = auto ? 0 : ECHO_TIME;
-    // Merge overlapping origins on a small grid, bounding memory during long flights.
-    const { x, y } = this.p,
-      key = Math.floor(x / 36) * 100 + Math.floor(y / 36);
-    if (!this.scanned.has(key)) this.scanned.set(key, { x, y, time: this.time });
-    this.waves.unshift({ x: this.p.x, y: this.p.y, age: 0 });
-    this.waves.length = Math.min(this.waves.length, 6);
-    this.emit('echo', this.p, auto);
+
+  echo(strong = false) {
+    if (this.ended || this.fall || this.cooldown || this.overload) return false;
+    this.quiet = 0;
+    const cost = strong ? 60 : 24;
+    this.totalNoise += cost;
+    this.noise = Math.min(100, this.noise + cost);
+    if (this.noise === 100) {
+      this.overload = 3;
+      this.overloadCount++;
+      this.hearts--;
+      this.emit('overload', this.p);
+      if (!this.hearts) this.lose('crash');
+      return false;
+    }
+    this.pingCount++;
+    this.cooldown = strong ? 0.75 : 0.5;
+    const { s, x, y } = this.p;
+    this.waves.unshift({ s, x, y, age: 0, strong });
+    this.waves.length = Math.min(6, this.waves.length);
+    this.emit('echo', this.p, strong);
     return true;
   }
+
   lose(kind) {
     this.fall = { kind, t: 0 };
     this.losses++;
     this.emit(kind, this.p);
   }
-  move(dt, dx, dy) {
-    const p = this.p;
-    const a = 1 - Math.exp(-dt * 14);
-    const speed = 215 / Math.max(1, Math.hypot(dx, dy));
-    p.vx += (dx * speed - p.vx) * a;
-    p.vy += (dy * speed - p.vy) * a;
-    const nx = p.x + p.vx * dt,
-      ny = p.y + p.vy * dt;
-    if (!blocked(this.level, nx, ny)) {
-      p.x = nx;
-      p.y = ny;
-      return;
-    }
-    // A small radial sweep estimates the inward normal even on angular ledges.
-    let ax = 0,
-      ay = 0;
-    for (let i = 0; i < 16; i++) {
-      const x = Math.cos((i * Math.PI) / 8),
-        y = Math.sin((i * Math.PI) / 8);
-      if (blocked(this.level, p.x + x * 5, p.y + y * 5)) {
-        ax -= x;
-        ay -= y;
-      }
-    }
-    const len = Math.hypot(ax, ay) || 1;
-    ax /= len;
-    ay /= len;
-    const vn = Math.min(0, p.vx * ax + p.vy * ay);
-    const hit = this.invincible <= 0;
-    if (hit) {
-      this.hearts--;
-      this.invincible = 1.5;
-      this.stun = 0.1;
-      this.emit('wall', p);
-    }
-    p.vx += ax * ((hit ? 185 : 0) - vn);
-    p.vy += ay * ((hit ? 185 : 0) - vn);
-    const tx = p.x + p.vx * dt,
-      ty = p.y + p.vy * dt;
-    if (!blocked(this.level, tx, ty)) {
-      p.x = tx;
-      p.y = ty;
-    } else if (!blocked(this.level, tx, p.y)) p.x = tx;
-    else if (!blocked(this.level, p.x, ty)) p.y = ty;
-    if (this.hearts < 1) this.lose('crash');
+
+  impact() {
+    if (this.invincible) return;
+    this.invincible = 1.5;
+    this.hits++;
+    this.hearts--;
+    this.emit('wall', this.p);
+    if (!this.hearts) this.lose('crash');
   }
-  step(dt, dx, dy, echo) {
-    if (this.ended) return;
+
+  move(dt, dx, dy, brake) {
+    const { p, level } = this;
+    const prev = section(level, p.s);
+    p.s = Math.min(level.length, p.s + dt * (brake ? 4 : 8));
+    const c = section(level, p.s);
+    // Velocity is relative to the bend, so a neutral stick follows the cave.
+    // Briefly guide an unsteered bat off the wall after impact. Steering
+    // always takes priority and normal coasting retains the chosen offset.
+    if (this.invincible && this.hearts < 3 && !dx && !dy) {
+      dx = (prev.x - p.x) * 0.32;
+      dy = (prev.y - p.y) * 0.32;
+    }
+    const gain = 1 - Math.exp(-12 * dt);
+    const speed = 7 / Math.max(1, Math.hypot(dx, dy));
+    p.vx += (speed * dx - p.vx) * gain;
+    p.vy += (speed * dy - p.vy) * gain;
+    p.x += c.x - prev.x + p.vx * dt;
+    p.y += c.y - prev.y + p.vy * dt;
+
+    const u = p.x - c.x,
+      v = p.y - c.y;
+    const radial = Math.hypot(u / (c.rx - BAT), v / (c.ry - BAT));
+    if (radial > 1 + EPS) {
+      slide(p, c.x + u / radial, c.y + v / radial);
+      // Above an open roof this is a flight-height limit, not a rock.
+      const open =
+        v > c.ry * 0.5 &&
+        (p.s >= level.length - 14 || level.zones.some((z) => p.s >= z.from - 5 && p.s <= z.to + 5));
+      if (!open) this.impact();
+    }
+    for (const rock of level.spires) {
+      if (Math.abs(p.s - rock.s) > rock.r + BAT) continue;
+      if (Math.abs(p.x - rock.x) >= halfWidth(rock, p.s, p.y)) continue;
+      const adjacent = level.spires.filter((r) => Math.abs(p.s - r.s) <= r.r + BAT);
+      slidePast(p, c, adjacent);
+      if (!this.touched.has(rock)) {
+        this.touched.add(rock);
+        this.impact();
+      }
+      break;
+    }
+    return c;
+  }
+
+  hunt(dt, c) {
+    const { p, level } = this;
+    const zone = level.zones.some((z) => p.s >= z.from && p.s < z.to);
+    if (zone && !this.inRed) this.emit('warn', p);
+    this.inRed = zone;
+    this.hidden = zone && p.y < c.y - 0.24 * c.ry;
+    // Once the bird has located the bat, going quiet alone cannot shake it.
+    if (!zone || this.hidden) {
+      if (this.hidden && this.danger > 0) this.emit('shelter', p);
+      this.danger = 0;
+    } else if (this.danger > 0 || this.noise > 40) {
+      if (!this.danger) this.emit('hawk', p);
+      this.danger = Math.min(HUNT_TIME, this.danger + dt);
+      if (this.danger >= HUNT_TIME - EPS) this.lose('caught');
+    }
+  }
+
+  step(dt, dx = 0, dy = 0, brake = false) {
+    // Bound forward movement to 13.4 cm per substep, even after a slow frame.
+    const ticks = Math.ceil(dt * 60);
+    for (let i = 0; i < ticks && !this.ended; i++) this.advance(dt / ticks, dx, dy, brake);
+  }
+
+  advance(dt, dx, dy, brake) {
+    // Stop the timer at the exact moment of crossing, even between frames.
+    if (!this.fall) dt = Math.min(dt, (this.level.length - this.p.s) / (brake ? 4 : 8));
     this.time += dt;
-    for (const w of this.waves) w.age += dt;
-    while (this.waves.at(-1)?.age > 3.65) this.waves.pop();
+    for (const wave of this.waves) wave.age += dt;
+    this.waves = this.waves.filter((w) => w.age < (w.strong ? 6.5 : 3));
     if (this.fall) {
       this.fall.t += dt;
-      if (this.fall.t > (this.fall.kind === 'caught' ? 2.1 : 1.35)) {
+      if (this.fall.t >= 2.1 - EPS) {
         this.respawn();
         this.emit('respawn', this.p);
       }
       return;
     }
-    this.cooldown = Math.max(0, this.cooldown - dt);
-    this.invincible = Math.max(0, this.invincible - dt);
-    this.stun = Math.max(0, this.stun - dt);
-    if (echo) this.echo();
-    this.move(dt, this.stun ? 0 : dx, this.stun ? 0 : dy);
+    this.invincible = countdown(this.invincible, dt);
+    this.cooldown = countdown(this.cooldown, dt);
+    if (this.overload) {
+      this.overload = countdown(this.overload, dt);
+      if (!this.overload) this.noise = 0;
+    } else {
+      this.quiet += dt;
+      const decay = clamp(this.quiet - 0.8, 0, dt);
+      this.noise = Math.max(0, this.noise - 17 * decay);
+    }
+
+    const { p, level } = this;
+    const c = this.move(dt, dx, dy, brake);
     if (this.fall) return;
-    const { p, level: l } = this;
-    const red = inZone(l, p.x);
-    const hide = sheltered(l, p);
-    if (red && !this.inRed) this.emit('warn', p);
-    if (hide && !this.hidden) this.emit('shelter', p);
-    const prev = this.danger;
-    this.inRed = red;
-    this.hidden = hide;
-    this.danger = red && !hide ? prev + dt : 0;
-    if (this.danger >= 1.7 && prev < 1.7) this.emit('hawk', p);
-    if (this.danger >= HUNT_TIME) {
-      this.lose('caught');
-      return;
+    this.hunt(dt, c);
+    if (this.fall) return;
+    for (const [i, m] of level.moths.entries()) {
+      if (this.taken.has(i) || Math.hypot(p.s - m.s, p.x - m.x, p.y - m.y) > 1.55) continue;
+      this.taken.add(i);
+      this.hearts = Math.min(3, this.hearts + 1);
+      this.noise = Math.max(0, this.noise - 20);
+      this.emit('moth', m, this.taken.size);
     }
-    for (const [id, m] of l.moths.entries()) {
-      if (!this.taken.has(id) && distance(p, m) < 35) {
-        this.taken.add(id);
-        this.hearts = Math.min(3, this.hearts + 1);
-        this.emit('moth', m, this.taken.size);
-        if (this.taken.size === NEED) this.emit('open', m);
-      }
+    const next = level.checkpoints[this.checkpoint + 1];
+    if (next && p.s >= next.s - EPS) {
+      this.checkpoint++;
+      this.emit('crystal', next, this.checkpoint);
     }
-    // Crossing a crystal saves progress even if the player takes a different tunnel.
-    for (const [i, c] of l.checkpoints.entries()) {
-      if (i > this.checkpoint && (p.x >= c.x || distance(p, c) < 32)) {
-        this.checkpoint = i;
-        this.hearts = 3;
-        this.emit('crystal', c);
-      }
-    }
-    if (this.taken.size >= NEED && distance(p, l.goal) < 45) {
+    if (p.s >= level.length - EPS) {
+      p.s = level.length;
       this.ended = true;
-      this.emit('clear', l.goal);
+      this.emit('clear', p);
     }
   }
 }

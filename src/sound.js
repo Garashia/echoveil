@@ -40,6 +40,8 @@ export class Sound {
     if (!this.enabled || this.unavailable || typeof document === 'undefined' || document.hidden) return;
     if (this.ctx?.state === 'running' && this.clock) return;
     try {
+      // Some mobile browsers discard the old audio device while backgrounded.
+      if (this.ctx?.state === 'closed') this.dispose();
       if (!this.ctx) {
         const Context = window.AudioContext || window.webkitAudioContext;
         this.ctx = new Context();
@@ -117,7 +119,7 @@ export class Sound {
 
   sync() {
     const c = this.ctx;
-    if (!c) return;
+    if (!c || c.state === 'closed') return;
     clearTimeout(this.sleep);
     clearInterval(this.clock);
     this.clock = null;
@@ -128,7 +130,16 @@ export class Sound {
       this.clock = setInterval(() => this.tick(), 90);
     } else {
       // Allow a muted note to decay instead of freezing it for the next tap.
-      const suspend = () => c.suspend()?.catch(() => {});
+      this.last.clear();
+      const suspend = () => {
+        // A fast tab switch can restore visibility before suspend() resolves.
+        // Recheck both user intent and the context identity at completion.
+        c.suspend()
+          ?.then(() => {
+            if (c === this.ctx && this.enabled && !document.hidden && c.state === 'suspended') this.sync();
+          })
+          .catch(() => {});
+      };
       if (document.hidden) suspend();
       else this.sleep = setTimeout(suspend, 4000);
     }
@@ -213,7 +224,7 @@ export class Sound {
   }
 
   play(event, pan = 0) {
-    if (!this.ctx || !this.enabled || document.hidden) return;
+    if (!this.ctx || this.ctx.state === 'closed' || !this.enabled || document.hidden) return;
     const t = this.ctx.currentTime + 0.006;
     if (t - this.last.get(event) < (event === 'wall' ? 0.23 : 0.055)) return;
     this.last.set(event, t);
@@ -238,6 +249,26 @@ export class Sound {
         this.tone(t, 195, 0.39, 0.156, p, 'sine', 0.012, 93);
         this.tone(t + 0.079, 1270, 0.15, 0.064, p - 0.62, 'sine', 0.005, 690);
         this.tone(t + 0.165, 1090, 0.23, 0.035, p + 0.62, 'sine', 0.009, 625);
+        break;
+      case 'strong':
+        // A longer double call with a low resonant body and distant returns.
+        this.rush(t, 2640, 520, 0.28, 0.22, p, 0.007);
+        this.tone(t, 1380, 0.19, 0.15, p, 'sine', 0.006, 365);
+        this.tone(t, 183, 0.76, 0.19, p, 'sine', 0.023, 73);
+        this.tone(t + 0.088, 1860, 0.16, 0.104, p, 'sine', 0.005, 734);
+        this.tone(t + 0.18, 880, 0.42, 0.094, p - 0.78, 'sine', 0.012, 392);
+        this.tone(t + 0.33, 734, 0.48, 0.072, p + 0.78, 'sine', 0.018, 294);
+        this.tone(t + 0.52, 587, 0.44, 0.047, p - 0.24, 'sine', 0.017, 220);
+        break;
+      case 'overload':
+        // The return sputters out, followed by a low, collapsing pitch.
+        this.rush(t, 1960, 130, 1.25, 0.43, p, 0.042);
+        for (let i = 0; i < 3; i++) {
+          const pitch = 525 - i * 104;
+          this.tone(t + i * 0.098, pitch, 0.153, 0.128, p, 'triangle', 0.009, pitch * 0.59);
+        }
+        this.tone(t + 0.21, 218, 1.04, 0.169, p, 'triangle', 0.039, 57);
+        this.tone(t + 0.25, 226, 1.19, 0.082, p, 'sine', 0.057, 55);
         break;
       case 'wall':
         this.rush(t, 890, 150, 0.26, 0.56, p);
@@ -273,9 +304,6 @@ export class Sound {
         break;
       case 'shelter':
         bells([69, 65, 62], 0.095, 1.1, 0.088);
-        break;
-      case 'open':
-        bells([57, 62, 69, 76], 0.113, 1.31, 0.091);
         break;
     }
   }

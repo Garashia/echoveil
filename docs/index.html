@@ -6,16 +6,17 @@
     <meta name="theme-color" content="#010414" />
     <meta
       name="description"
-      content="闇を聴き、鷹をかわす。コウモリの背中から地底を飛ぶ、3Dエコーロケーション・ゲーム。"
+      content="洞窟で闇を聴き、月夜の森で鷹とヘビをかわす。コウモリの背中から飛ぶ、3Dエコーロケーション・ゲーム。"
     />
     <title>ECHOVEIL － エコーヴェイル</title>
     <link rel="icon" href="bat.svg" type="image/svg+xml" />
     <link rel="preload" href="cinzel.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="style.css?v=2" />
-    <script defer src="game.js?v=2"></script>
+    <link rel="stylesheet" href="style.css?v=3" />
+    <script defer src="game.js?v=3"></script>
   </head>
   <body>
     <main id="app" class="home">
+      <canvas id="outside" hidden aria-hidden="true"></canvas>
       <canvas id="cave" aria-hidden="true"></canvas>
       <canvas id="actors" aria-hidden="true"></canvas>
       <div id="loading" role="status">E C H O V E I L</div>
@@ -25,8 +26,9 @@
           <span><i></i>エコーヴェイル<i></i></span>
         </h1>
         <div class="menu">
-          <button class="primary" id="start"><i data-ico="Play"></i><span>飛行を始める</span></button>
-          <button class="outline" id="guide"><i data-ico="BookOpen"></i>遊び方</button>
+          <button class="primary" id="start"><i data-ico="Play"></i><span>洞窟を飛ぶ</span></button>
+          <button class="outline" id="forest"><i data-ico="Trees"></i>月影の森へ</button>
+          <button id="guide"><i data-ico="BookOpen"></i>遊び方</button>
         </div>
         <div class="headphone"><i data-ico="Headphones"></i>ヘッドホン推奨</div>
         <button class="credit" id="credit">クレジット</button>
@@ -47,7 +49,7 @@
           <span></span>
         </div>
         <div id="cockpit">
-          <canvas id="scanner" width="320" height="304" aria-label="音で見つけた岩柱の断面"></canvas>
+          <canvas id="scanner" width="320" height="304" aria-label="岩柱や森の危険を示す断面図"></canvas>
           <div id="meter">
             <header><i data-ico="AudioLines"></i><b>反響負荷</b><span>0</span><small>/ 100</small></header>
             <div id="gauge"><i></i><b></b><em></em></div>

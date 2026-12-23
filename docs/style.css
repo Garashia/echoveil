@@ -1145,3 +1145,144 @@ h2 {
     margin-top: 6px;
   }
 }
+#outside {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+#forest {
+  background: linear-gradient(150deg, #112f31ed, #041b21f2);
+  color: #c8fcea;
+  border-color: #a6edccaa;
+}
+#guide {
+  min-height: 40px;
+  font-size: 14px;
+  letter-spacing: 0.12em;
+  text-shadow: 0 1px 6px #020c12;
+  color: #dfedf4;
+}
+#guide:hover {
+  color: var(--gold);
+}
+#forest:hover {
+  background-color: #22494e;
+  border-color: #d4fff6;
+}
+.menu {
+  top: 64%;
+  gap: 10px;
+}
+#app:not(.woods) #gauge em {
+  display: none;
+}
+.woods #zone {
+  line-height: 1.42;
+  text-shadow:
+    0 1px 4px #000,
+    0 1px 10px #000;
+  background: radial-gradient(ellipse, #051117cc 15%, transparent 72%);
+}
+.woods #zone.snake {
+  color: #ffb887;
+}
+.woods #zone.safe {
+  color: #acf4d5;
+}
+.woods #zone:not([hidden]) ~ #tip {
+  top: max(calc(var(--top) + 132px), 24%);
+}
+.snakeBadge {
+  background: url(snake.webp) 100% 100%/400% 300%;
+  height: 48px !important;
+}
+@media (max-width: 540px) and (orientation: portrait) {
+  .menu {
+    top: 61%;
+    gap: 8px;
+  }
+  .woods #zone:not([hidden]) ~ #tip {
+    top: calc(var(--top) + 172px);
+  }
+  .woods #zone {
+    padding: 7px 12px;
+  }
+  .woods #zone span {
+    font-size: 12px;
+    letter-spacing: 0.02em;
+  }
+}
+@media (orientation: landscape) and (max-height: 640px) {
+  .menu {
+    top: 61%;
+    gap: 6px;
+  }
+  #guide {
+    min-height: 34px;
+  }
+  .woods #zone:not([hidden]) ~ #tip {
+    top: calc(var(--top) + 94px);
+  }
+  .woods #zone {
+    padding: 5px 15px;
+  }
+}
+@media (orientation: landscape) and (max-height: 354px) {
+  .menu {
+    top: 59%;
+    gap: 4px;
+  }
+  .menu button {
+    min-height: 36px;
+  }
+}
+.legend .bite:last-child {
+  color: #ffa18c;
+}
+.track b {
+  background: #ffd28089;
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  z-index: 0;
+  border-left: 1px solid #facc86;
+  border-right: 1px solid #facc86;
+}
+.track i,
+.track em,
+.track span {
+  z-index: 1;
+}
+.track span {
+  position: relative;
+}
+.woods #meter {
+  background: radial-gradient(ellipse at center, #01101cd4, transparent 73%);
+  text-shadow:
+    0 1px 4px #020508,
+    0 0 4px #020508;
+}
+@media (max-aspect-ratio: 1/1) {
+  .woods.ready #zone:not([hidden]) ~ #tip {
+    top: 40%;
+  }
+}
+@media (max-width: 359px) and (orientation: portrait) {
+  .woods #zone:not([hidden]) ~ #tip {
+    top: 34%;
+  }
+}
+@media (max-height: 345px) and (orientation: landscape) {
+  .woods #zone {
+    padding: 4px 12px;
+    font-size: 14px;
+  }
+  .woods #zone:not([hidden]) ~ #tip {
+    top: 32%;
+  }
+  .woods #zone span {
+    font-size: 10px;
+  }
+}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Flight, HUNT_TIME } from '../src/flight.js';
+import { Flight, HUNT_TIME, DETECT_TIME, SNAKE_RANGE, SNAKE_WARN } from '../src/flight.js';
 import { levels, section } from '../src/levels.js';
 
 const dt = 1 / 60;
@@ -67,6 +67,29 @@ const routes = [
     [384, 3.65, 1.6],
     [406, 0, 0],
   ],
+  [
+    [0, 0, 0],
+    [13, 1, -2.9],
+    [44, 3.6, -2.9],
+    [49, 3.6, -2.9],
+    [64, -3.4, -2.9],
+    [75, -3.4, 1],
+    [93, -1.1, -2.95],
+    [111, -1.1, -2.95],
+    [134, 2.95, -2.9],
+    [145, 2.95, -2.9],
+    [166, -1.5, 0],
+    [174, 1.6, -2.9],
+    [193, 1.6, -2.9],
+    [211, -3.75, -2.95],
+    [226, -3.75, -2.95],
+    [242, 0, 0],
+    [255, 1.6, -2.95],
+    [266, 1.6, -2.95],
+    [294, -3.2, -2.8],
+    [306, -3.2, -2.8],
+    [320, 0, 0],
+  ],
 ];
 
 function fly(game, route, end = game.level.length, keys = false) {
@@ -96,8 +119,9 @@ for (const [index, level] of levels.entries()) {
       assert.ok(Math.hypot(c.x - prev.x, c.y - prev.y) <= 0.3);
       prev = c;
     }
-    assert.equal(level.zones.length, index + 1);
-    for (const { from, to } of level.zones) {
+    assert.equal(level.skylights.length, index + 1);
+    assert.equal(level.zones.length, level.forest ? level.skylights.length : 0);
+    for (const { from, to } of level.skylights) {
       assert.ok(level.spires.every((p) => p.s + p.r < from || p.s - p.r > to));
     }
     for (const p of level.checkpoints) {
@@ -118,6 +142,9 @@ for (const [index, level] of levels.entries()) {
         assert.equal(game.ended, true);
         assert.equal(game.losses, 0);
         assert.equal(count('wall'), 0);
+        assert.equal(count('snake'), 0);
+        assert.equal(count('hiss'), level.snakes.length);
+        assert.equal(game.nextSnake, null);
         assert.equal(count('crystal'), level.checkpoints.length);
         assert.equal(count('warn'), level.zones.length);
         assert.equal(count('hawk'), 0);
@@ -261,30 +288,64 @@ test('the exit can be reached with no moths', () => {
   assert.equal(game.ended, true);
 });
 
-function enterSkylight(at = 86) {
-  const run = start();
-  const approach = [...routes[0].slice(0, 5), [78, 0, 0], [125, 0, 0]];
-  fly(run.game, approach, at);
-  assert.equal(run.game.checkpoint, 0);
+function enterClearing() {
+  const run = start(3);
+  run.game.step(14 / 8);
   assert.ok(run.game.inRed && !run.game.hidden);
   assert.equal(run.game.danger, 0);
-  assert.equal(run.game.taken.size, 2);
+  close(run.game.detection, DETECT_TIME);
   return run;
 }
 
-test('the altitude limit at an open skylight cannot cause invisible wall damage', () => {
-  const { game, count } = enterSkylight();
-  game.step(2, 0, 1);
-  const c = section(game.level, game.p.s);
-  assert.ok(game.p.y > c.y + c.ry * 0.8 && game.p.y < c.y + c.ry);
-  assert.equal(count('wall'), 0);
+test('cave skylights never spawn predators, even with loud calls', () => {
+  for (let index = 0; index < 3; index++) {
+    const { game, count } = start(index);
+    assert.deepEqual(game.level.snakes, []);
+    for (const z of game.level.skylights) {
+      fly(game, routes[index], z.from + 1);
+      assert.ok(game.echo(true));
+      fly(game, routes[index], z.to + 1);
+    }
+    assert.equal(count('warn'), 0);
+    assert.equal(count('hawk'), 0);
+    assert.equal(count('hiss'), 0);
+    assert.equal(game.losses, 0);
+  }
+});
+
+test('the open sky and cave skylights have no invisible ceiling damage', () => {
+  const run = start();
+  const approach = [...routes[0].slice(0, 5), [78, 0, 0], [125, 0, 0]];
+  fly(run.game, approach, 86);
+  for (const { game, count } of [run, start(3)]) {
+    game.step(2, 0, 1);
+    const c = section(game.level, game.p.s);
+    assert.ok(game.p.y > c.y + c.ry * 0.8 && game.p.y < c.y + c.ry);
+    assert.equal(count('wall'), 0);
+  }
   const cave = start();
   cave.game.step(1.5, 0, 1);
   assert.equal(cave.count('wall'), 1);
 });
 
+test('quiet exposure gives a short grace period before pursuit, then capture', () => {
+  const { game, count } = enterClearing();
+  game.step(DETECT_TIME - dt);
+  close(game.detection, dt);
+  assert.equal(count('hawk'), 0);
+  game.step(dt);
+  assert.equal(count('hawk'), 1);
+  assert.equal(game.detection, 0);
+  game.step(HUNT_TIME - dt);
+  assert.equal(game.fall, null);
+  game.step(dt);
+  assert.equal(game.fall.kind, 'caught');
+  close(game.time, 14 / 8 + DETECT_TIME + HUNT_TIME);
+  assert.equal(game.pingCount, 0);
+});
+
 test('diving into the lower 38% ends pursuit and shelter masks further calls', () => {
-  const { game, count } = enterSkylight();
+  const { game, count } = enterClearing();
   game.echo(true);
   game.step(1.8);
   assert.equal(count('hawk'), 1);
@@ -296,10 +357,27 @@ test('diving into the lower 38% ends pursuit and shelter masks further calls', (
   assert.ok(game.echo());
   game.step(0.4);
   assert.equal(count('hawk'), 1);
+  close(game.detection, DETECT_TIME);
+  game.step(0.65, 0, 1);
+  assert.equal(count('hawk'), 2);
 });
 
-test('leaving the sunlit zone cancels pursuit', () => {
-  const { game, count } = enterSkylight(114);
+test('brief exposure, hiding and resurfacing resets the visual detection timer', () => {
+  const { game, count } = enterClearing();
+  game.step(0.55);
+  game.step(0.5, 0, -1);
+  assert.ok(game.hidden);
+  close(game.detection, DETECT_TIME);
+  game.step(0.55, 0, 1);
+  assert.ok(!game.hidden);
+  assert.equal(count('hawk'), 0);
+  assert.ok(game.detection > 0 && game.detection < DETECT_TIME);
+});
+
+test('leaving a clearing cancels pursuit', () => {
+  const { game, count } = start(3);
+  fly(game, routes[3], 53);
+  game.step(0.6, 0, 1);
   game.echo(true);
   game.step(1);
   assert.equal(count('hawk'), 1);
@@ -308,7 +386,11 @@ test('leaving the sunlit zone cancels pursuit', () => {
 });
 
 test('once alerted, a hawk still catches a quiet bat, then the checkpoint restores it', () => {
-  const { game, events } = enterSkylight();
+  const { game, events } = start(3);
+  fly(game, routes[3], 84);
+  game.step(0.4, 0, 1);
+  game.step(1.1);
+  assert.ok(game.inRed && !game.hidden);
   game.echo(true);
   game.step(HUNT_TIME - dt);
   assert.ok(game.noise < 40 && game.danger > 0);
@@ -319,7 +401,7 @@ test('once alerted, a hawk still catches a quiet bat, then the checkpoint restor
   game.step(2.1 - dt, 0, -1);
   assert.deepEqual(game.p, previous);
   game.step(dt);
-  const timeline = ['crystal', 'warn', 'hawk', 'caught', 'respawn'];
+  const timeline = ['warn', 'crystal', 'warn', 'hawk', 'caught', 'respawn'];
   assert.deepEqual(
     events.filter((e) => timeline.includes(e)),
     timeline,
@@ -328,14 +410,93 @@ test('once alerted, a hawk still catches a quiet bat, then the checkpoint restor
   assert.equal(game.fall, null);
   assert.equal(game.losses, 1);
   assert.equal(game.hearts, 3);
-  assert.ok(!game.inRed && !game.hidden);
+  assert.ok(!game.inRed && !game.hidden && !game.low);
   assert.equal(game.danger, 0);
   assert.equal(game.noise, 0);
   assert.deepEqual([...game.taken], [0, 1]);
   assert.equal(game.waves.length, 1);
   assert.equal(game.waves[0].strong, true);
   assert.equal(game.pingCount, 1);
+  assert.equal(game.nextSnake.s, 111);
 });
+
+test('low straight flight gives one warning and one bite, also while braking', () => {
+  for (const slow of [false, true]) {
+    const { game, count } = start(3);
+    const first = game.nextSnake;
+    const speed = slow ? 4 : 8;
+    game.step(0.4, 0, -1, slow);
+    game.step((first.s - SNAKE_WARN) / speed - 0.4 - dt, 0, 0, slow);
+    assert.equal(count('hiss'), 0);
+    game.step(dt, 0, 0, slow);
+    assert.equal(count('hiss'), 1);
+    game.step(SNAKE_WARN / speed - dt, 0, 0, slow);
+    assert.equal(game.hearts, 3);
+    game.step(dt * 2, 0, 0, slow);
+    assert.equal(game.hearts, 2);
+    assert.equal(game.hits, 1);
+    assert.equal(game.awards[1], false);
+    assert.equal(game.nextSnake.s, 75);
+    game.step(0.2, 0, 0, slow);
+    assert.ok(game.low && game.hidden);
+    assert.equal(count('hawk'), 0);
+    assert.equal(count('snake'), 1);
+    assert.equal(count('wall'), 0);
+  }
+});
+
+test('snake strike depends on lateral position and altitude, even between clearings', () => {
+  for (const [x, y, bite] of [
+    [0, 0, 0],
+    [0, -3, 1],
+    [-SNAKE_RANGE - 0.3, -3, 0],
+    [SNAKE_RANGE - 0.3, -3, 1],
+  ]) {
+    const { game, count } = start(3);
+    const snake = game.level.snakes[1];
+    const c = section(game.level, snake.s);
+    const route = [
+      ...routes[3].slice(0, 5),
+      [snake.s, snake.x - c.x + x, y],
+      [snake.s + 4, snake.x - c.x + x, y],
+    ];
+    fly(game, route, snake.s + 1);
+    assert.ok(!game.inRed);
+    assert.equal(count('snake'), bite);
+  }
+});
+
+test('choosing one low lane at launch and coasting cannot bypass the forest', () => {
+  for (const x of [-6.25, -4.5, -2, 0, 2, 4, 6]) {
+    const { game } = start(3);
+    fly(
+      game,
+      [
+        [0, 0, 0],
+        [12, x, -2.5],
+        [15, x, -2.5],
+      ],
+      12,
+    );
+    game.step(40);
+    assert.ok(game.losses > 0 && !game.ended, 'unattended lane at x=' + x);
+  }
+});
+
+test('a final bite causes an immediate crash and a clean retry', () => {
+  const { game, count } = start(3);
+  game.step(0.4, 0, -1);
+  game.hearts = 1;
+  game.step(5.4);
+  assert.equal(game.fall.kind, 'crash');
+  assert.equal(count('snake'), 1);
+  assert.equal(count('wall'), 0);
+  game.step(2.2);
+  assert.equal(game.hearts, 3);
+  assert.equal(game.nextSnake.s, 46);
+  assert.equal(game.fall, null);
+});
+
 test('the quiet award counts full calls despite recovery or time spent silent', () => {
   const f = new Flight(0);
   assert.deepEqual(f.awards, [false, true, true]);

@@ -1,6 +1,7 @@
 import {
   createElement,
   BookOpen,
+  Trees,
   Headphones,
   Volume2,
   VolumeX,
@@ -18,8 +19,8 @@ import {
   RotateCcw,
   Home,
 } from 'lucide';
-import { Flight, clamp, HUNT_TIME, timeString } from './flight.js';
-import { levels } from './levels.js';
+import { Flight, clamp, HUNT_TIME, SNAKE_WARN, SNAKE_RANGE, timeString } from './flight.js';
+import { levels, section } from './levels.js';
 import { Cavern } from './cavern.js';
 import { drawChart, radar } from './chart.js';
 import { Sound } from './sound.js';
@@ -28,6 +29,7 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
 const icons = {
   BookOpen,
+  Trees,
   Headphones,
   Volume2,
   VolumeX,
@@ -77,7 +79,8 @@ const preferences = {
   scanner: true,
   motion: !matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
-let best = [null, null, null];
+const forestIndex = levels.findIndex((l) => l.forest);
+let best = levels.map(() => null);
 try {
   const data = JSON.parse(localStorage.getItem('echoveil-2'));
   if (data?.options)
@@ -136,7 +139,8 @@ $('#settings').onclick = () => panel('options');
 $('#guide').onclick = () => panel('guide');
 $('#credit').onclick = () => panel('credits');
 $('#pause').onclick = () => panel('pause');
-$('#start').onclick = () => (best[0] ? panel('maps') : start(0));
+$('#start').onclick = () => (best.some(Boolean) ? panel('maps') : start(0));
+$('#forest').onclick = () => start(forestIndex);
 $('#back').onclick = back;
 document.addEventListener(
   'pointerdown',
@@ -174,6 +178,7 @@ function home() {
   stopInput();
   g = null;
   app.classList.add('home');
+  app.classList.remove('woods');
   screen = 'title';
   sound.setScene('title');
   $('#play').hidden = true;
@@ -181,7 +186,7 @@ function home() {
   $('#tools').hidden = false;
   $('#settings').hidden = false;
   $('#pause').hidden = true;
-  $('#start span').textContent = best[0] ? 'エリア選択' : '飛行を始める';
+  $('#start span').textContent = best.some(Boolean) ? 'エリア選択' : '洞窟を飛ぶ';
   resize();
 }
 function resume() {
@@ -204,6 +209,7 @@ function start(index) {
   sound.setScene('play');
   sound.play('start');
   g = new Flight(index, onEvent);
+  app.classList.toggle('woods', g.level.forest);
   g.memory = [{ s: 0, r: 48, time: 0 }];
   $('#title').hidden = true;
   $('#play').hidden = false;
@@ -211,7 +217,13 @@ function start(index) {
   $('#pause').hidden = false;
   $('#settings').hidden = true;
   $('#stage').innerHTML = '<b>AREA ' + num(index) + '</b>' + g.level.name;
-  $$('.track i').forEach((node) => node.remove());
+  $$('.track i,.track b').forEach((node) => node.remove());
+  for (const z of g.level.zones) {
+    const segment = document.createElement('b');
+    segment.style.left = (100 * z.from) / g.level.length + '%';
+    segment.style.width = (100 * (z.to - z.from)) / g.level.length + '%';
+    $('.track').append(segment);
+  }
   for (const cp of g.level.checkpoints) {
     const n = document.createElement('i');
     n.style.left = (100 * cp.s) / g.level.length + '%';
@@ -290,7 +302,9 @@ function panel(id) {
       '　 /　' +
       timeString(g.time) +
       '</small>' +
-      '<canvas id="chart" aria-label="超音波で調べた地図"></canvas><div class="legend"><span>➤ 現在地</span><span>● 蛾</span><span>◆ 復帰点</span><span>▨ 鷹の縄張り</span></div><small>静かな飛行　累計負荷 ' +
+      '<canvas id="chart" aria-label="超音波で調べた地図"></canvas><div class="legend"><span>➤ 現在地</span><span>● 蛾</span><span>◆ 復帰点</span>' +
+      (g.level.forest ? '<span>▨ 鷹</span><span class="bite">▲ ヘビ</span>' : '') +
+      '</div><small>静かな飛行　累計負荷 ' +
       g.totalNoise +
       ' / ' +
       g.quietGoal +
@@ -306,7 +320,7 @@ function panel(id) {
       heading('HOW TO PLAY', '遊び方') +
       row(
         'bat',
-        '自動で前進。岩をよけて出口へ',
+        '自動で前進。障害物をよけて出口へ',
         touch()
           ? '左スティックで上下左右へ。右の減速を押し続けると速度が半分になります。'
           : '矢印キーか WASD で上下左右へ。Shift を押し続けると速度が半分になります。',
@@ -325,7 +339,12 @@ function panel(id) {
       row(
         'hawk',
         '鷹が来たら低空へ',
-        '天窓の下では負荷40を超えると追跡開始。2.4秒以内に青い帯まで降りるか、縄張りを抜けましょう。',
+        '森の空き地で高く飛ぶと1.2秒で発見。負荷40超なら即追跡。2.4秒以内に青い帯まで降りるか、空き地を抜けましょう。',
+      ) +
+      row(
+        'snake',
+        'ヘビは左右にかわす',
+        '森の低空では赤い範囲が危険。噛まれると体力−1。20 m手前で音が鳴ります。超音波ならさらに遠くから見つけられます。',
       ) +
       row('moth', '金色の蛾で体力＋1、負荷−20', '5匹すべてに挑戦するか、安全な道を選ぶかは自由です。') +
       row(
@@ -343,7 +362,7 @@ function panel(id) {
     html =
       heading('SETTINGS', '設定') +
       setting('sound', 'サウンド', '音楽と効果音を再生') +
-      setting('scanner', '断面図', '超音波の届いた岩柱と低空の目安を表示') +
+      setting('scanner', '断面図', '岩柱や低空の目安、ヘビの間合いを表示') +
       setting('motion', '演出', '光の粒や衝突時の揺れを表示') +
       button('決定', back, 'primary');
   } else if (id === 'maps') {
@@ -351,7 +370,7 @@ function panel(id) {
       heading('AREA SELECT', 'エリア選択') +
       levels
         .map((l, i) => {
-          const open = i === 0 || best[i - 1];
+          const open = l.forest || i === 0 || best[i - 1];
           const info = best[i]
             ? '★'.repeat(best[i].stars) +
               '☆'.repeat(3 - best[i].stars) +
@@ -372,7 +391,7 @@ function panel(id) {
   } else if (id === 'credits') {
     html =
       heading('CREDITS', 'クレジット') +
-      '<p>ECHOVEIL　/　エコーヴェイル<br>生き物と洞窟をコードで造形し、音楽と効果音を Web Audio で合成しています。タイトル背景は OpenAI の画像生成を使用しました。</p>' +
+      '<p>ECHOVEIL　/　エコーヴェイル<br>生き物、洞窟、月夜の森をコードで造形し、音楽と効果音を Web Audio で合成しています。タイトル背景は OpenAI の画像生成を使用しました。</p>' +
       '<p>岩肌　Rock Face 03（CC0）<br>Dario Barresi · Rico Cilliers / Poly Haven</p><p>Three.js　·　simplex-noise　·　Alea<br>Lucide　·　Cinzel</p>' +
       '<a href="licenses.txt" target="_blank" rel="noopener">素材・OSS ライセンス</a>　<a href="https://github.com/Garashia/echoveil" target="_blank" rel="noopener">GitHub</a>' +
       button('閉じる', back, 'primary');
@@ -381,7 +400,10 @@ function panel(id) {
       all = best.reduce((v, d) => v + (d?.moths || 0), 0);
     html =
       '<div>' +
-      heading(end ? 'ALL CLEAR' : 'AREA CLEAR', end ? '夜明けの空へ' : g.level.name + '　踏破') +
+      heading(
+        end && best.every(Boolean) ? 'ALL CLEAR' : 'AREA CLEAR',
+        end && best.every(Boolean) ? '夜明けの空へ' : g.level.name + '　踏破',
+      ) +
       '<div class="award">' +
       Array.from(
         { length: 5 },
@@ -406,8 +428,8 @@ function panel(id) {
       stat('飛行時間', timeString(g.time)) +
       stat('発射 / 過負荷', g.pingCount + ' 回 / ' + g.overloadCount + ' 回') +
       stat('復帰した回数', g.losses + ' 回') +
-      (end ? stat('全エリアの最高記録', all + ' / 15') : '') +
-      (end && all === 15 ? '<small>すべての蛾を見つけました！</small>' : '') +
+      (end ? stat('全エリアの最高記録', all + ' / ' + levels.length * 5) : '') +
+      (end && all === levels.length * 5 ? '<small>すべての蛾を見つけました！</small>' : '') +
       '</div><div class="resultActions">' +
       (end
         ? button(
@@ -419,7 +441,11 @@ function panel(id) {
             },
             'primary',
           )
-        : button('次のエリアへ', () => start(g.index + 1), 'primary')) +
+        : button(
+            g.index + 1 === forestIndex ? '月影の森へ' : '次のエリアへ',
+            () => start(g.index + 1),
+            'primary',
+          )) +
       button('もう一度飛ぶ', () => start(g.index), 'outline', 'RotateCcw') +
       button('タイトルに戻る', home, 'subtle') +
       '</div>';
@@ -460,10 +486,23 @@ function onEvent(name, p, extra) {
     if (g.memory.length > 300)
       g.memory = Array.from(new Map(g.memory.map((w) => [Math.round(w.s) + ':' + w.r, w])).values());
   }
-  sound.play(name === 'echo' && extra ? 'strong' : name);
+  sound.play(
+    name === 'echo' && extra ? 'strong' : name,
+    name === 'hiss' || name === 'snake'
+      ? clamp((p.x - section(g.level, p.s).x - g.p.x + section(g.level, g.p.s).x) / 6, -1, 1)
+      : 0,
+  );
+  if (name === 'snake') {
+    view.damage = 1;
+    notify('ヘビに噛まれた　体力 −1', 1.6, true);
+  }
   if (name === 'overload' || name === 'wall') {
     view.damage = 1;
-    notify(name === 'overload' ? '過負荷　体力 −1' : '岩に衝突　体力 −1', 1.4, true);
+    notify(
+      name === 'overload' ? '過負荷　体力 −1' : g.level.forest ? '岸に衝突　体力 −1' : '岩に衝突　体力 −1',
+      1.4,
+      true,
+    );
   }
   if (name === 'caught' || name === 'crash') {
     stopInput();
@@ -475,7 +514,7 @@ function onEvent(name, p, extra) {
     notify(gold ? '金色の蛾　体力回復・負荷軽減' : '復帰点を更新', 1.6);
     if (preferences.motion) view.flare(p, gold ? '#ffdb83' : '#7ceaff');
   }
-  if (name === 'shelter') notify('鷹を振り切った', 1.5);
+  if (name === 'shelter') notify('鷹を振り切った', 1.1);
 }
 const stick = $('#stick'),
   pulse = $('#pulse'),
@@ -580,7 +619,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' || moves.includes(e.code)) {
     e.preventDefault();
     if (e.repeat || g.fall) return;
-    touchMode(false);
+    if (!navigator.maxTouchPoints) touchMode(false);
     if (e.code === 'Space') press('key');
     else {
       ready = false;
@@ -611,6 +650,53 @@ const write = (sel, text) => {
   const el = $(sel);
   if (el.textContent !== String(text)) el.textContent = text;
 };
+function forestHud(zone) {
+  const { level, p, inRed, low, danger, nextSnake: snake } = g;
+  const coming = level.zones.find((z) => z.from > p.s && z.from - p.s < 26);
+  const dist = snake ? snake.s - p.s : Infinity;
+  const near = dist <= SNAKE_WARN;
+  const offset = near ? snake.x - section(level, snake.s).x : 0;
+  const aligned = near && Math.abs(p.x - section(level, p.s).x - offset) < SNAKE_RANGE + 0.1;
+  const side = offset > 1 ? '右' : offset < -1 ? '左' : '中央';
+  const snakeText = 'ヘビ ' + Math.ceil(dist) + ' m　' + side + 'の低空';
+  const steer = offset > 1 ? '← 左へ' : offset < -1 ? '右へ →' : '左右へ';
+  let title = '',
+    hint = '',
+    tone = '';
+  if (danger) {
+    title = '鷹が急降下　↓ 低空へ';
+    hint = '捕獲まで ' + (HUNT_TIME - danger).toFixed(1) + ' 秒' + (near ? '　ヘビは' + side : '');
+    tone = 'danger';
+  } else if (inRed && !low) {
+    title = '鷹の視界　↓ 低空へ';
+    hint = '発見まで ' + g.detection.toFixed(1) + ' 秒' + (near ? '　ヘビは' + side : '　負荷40超で即発見');
+  } else if (near) {
+    title = snakeText;
+    hint = aligned
+      ? inRed
+        ? '低空のまま ' + steer
+        : '上昇 または ' + steer
+      : inRed
+        ? '低空のまま通過'
+        : '赤い範囲を避けよう';
+    tone = low && aligned ? 'danger' : 'snake';
+  } else if (ready) {
+    title = '空には鷹、足元にはヘビ';
+    hint = '鷹には急降下　·　ヘビには左右移動';
+  } else if (inRed) {
+    title = '低空飛行　鷹の死角';
+    hint = '超音波でヘビを探そう';
+    tone = 'safe';
+  } else if (coming) {
+    title = '鷹の縄張りまで ' + Math.ceil(coming.from - p.s) + ' m';
+    hint = '青い帯まで降りよう';
+  }
+  zone.hidden = !title;
+  zone.className = tone;
+  write('#zone div', title);
+  write('#zone span', hint);
+}
+
 function updateHud() {
   const { noise: n, danger, inRed, hidden, level, p, fall } = g;
   const q = hold(),
@@ -648,30 +734,9 @@ function updateHud() {
   pulse.classList.toggle('locked', !!g.overload);
   $('#scanner').hidden = !preferences.scanner;
   if (preferences.scanner) radar(scanner, g);
-  const upcoming = level.zones.find((z) => z.from > p.s && z.from - p.s < 26);
   const zone = $('#zone');
-  zone.hidden = !!fall || (!upcoming && !inRed);
-  zone.className = danger ? 'danger' : hidden ? 'safe' : '';
-  if (!zone.hidden) {
-    write(
-      '#zone div',
-      danger
-        ? '鷹が接近　↓ 低空へ'
-        : hidden
-          ? '低空飛行　安全'
-          : inRed
-            ? '鷹の縄張り'
-            : '鷹の縄張りまで ' + Math.ceil(upcoming.from - p.s) + ' m',
-    );
-    write(
-      '#zone span',
-      danger
-        ? '捕獲まで ' + (HUNT_TIME - danger).toFixed(1) + ' 秒'
-        : hidden
-          ? '負荷40以下で上昇'
-          : '負荷40以下を保つか、低く飛ぼう',
-    );
-  }
+  zone.hidden = !level.forest || !!fall;
+  if (!zone.hidden) forestHud(zone);
   let text = ready
     ? touch()
       ? '左スティックで飛行開始'
@@ -679,11 +744,13 @@ function updateHud() {
     : g.time < tipUntil
       ? tip
       : '';
-  if (!ready && !text && g.time > 2.35 && g.time < 5 && !g.pingCount)
+  if (!level.forest && !ready && !text && g.time > 2.35 && g.time < 5 && !g.pingCount)
     text = touch() ? '超音波を押して離す' : 'スペースを押して離す';
-  if (!ready && !text && !g.fall && g.time > 5 && g.time < 8 && !g.pingCount)
+  if (!level.forest && !ready && !text && !g.fall && g.time > 5 && g.time < 8 && !g.pingCount)
     text = '長押しで48 m　負荷100で体力 −1';
-  if (pressed)
+  if (ready && level.forest) text = touch() ? '左スティックで飛行開始' : '方向キーで飛行開始';
+  app.classList.toggle('ready', ready);
+  if (pressed && !danger)
     text = hot
       ? '離すと過負荷！　回復を待とう'
       : q >= 1
@@ -720,5 +787,6 @@ function loop(now) {
   view.draw(clock, g, dt, !preferences.motion);
 }
 home();
+if (new URLSearchParams(location.search).get('stage') === 'forest') start(forestIndex);
 $('#loading').hidden = true;
 requestAnimationFrame(loop);

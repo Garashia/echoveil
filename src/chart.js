@@ -1,5 +1,5 @@
 import { section } from './levels.js';
-import { clamp } from './flight.js';
+import { clamp, SNAKE_RANGE, SNAKE_WARN } from './flight.js';
 import { reached } from './cavern.js';
 
 // Horizontal travel is displayed as a ribbon in the pause menu. Obstacles
@@ -44,6 +44,20 @@ export function drawChart(canvas, g) {
     c.arc(x(m.s), 114 - (m.y - section(l, m.s).y) * 13, 10, 0, Math.PI * 2);
     c.fill();
   }
+  for (const q of l.snakes) {
+    if (
+      q.s > g.p.s + SNAKE_WARN &&
+      !g.memory.some((w) => Math.abs(q.s - w.s) < Math.min(w.r, (g.time - w.time) * 52))
+    )
+      continue;
+    c.fillStyle = '#ff846b';
+    c.beginPath();
+    c.moveTo(x(q.s) - 14, 202);
+    c.lineTo(x(q.s) + 14, 202);
+    c.lineTo(x(q.s), 169);
+    c.closePath();
+    c.fill();
+  }
   for (const q of l.checkpoints) {
     c.save();
     c.translate(x(q.s), 35);
@@ -77,7 +91,8 @@ export function radar(c, g) {
     uy = (p.y - a.y) / a.ry;
   const at = l.spires.find((q) => q.s >= p.s - 1.7);
   const depth = at?.s ?? p.s;
-  const state = section(l, depth);
+  const snake = g.nextSnake;
+  const seen = snake && (snake.s - p.s <= SNAKE_WARN || reached(g, snake) > 0.03);
   let show = false;
   c.beginPath();
   c.ellipse(0, 0, 134, 108, 0, 0, Math.PI * 2);
@@ -91,11 +106,21 @@ export function radar(c, g) {
   c.fillStyle = '#9bcbd53b';
   c.fillRect(0, -105, 1.8, 210);
   c.fillRect(-132, 0, 264, 1.8);
-  if (g.inRed) {
-    c.fillStyle = '#59f3ff40';
+  if (l.forest) {
+    c.fillStyle = g.inRed ? '#59f3ff48' : '#59f3ff21';
     c.fillRect(-134, 26, 268, 100);
     c.fillStyle = '#74fff8';
     c.fillRect(-134, 26, 268, 2);
+    if (seen) {
+      const a = section(l, snake.s),
+        x = ((snake.x - a.x) / a.rx) * 134,
+        r = (SNAKE_RANGE * 134) / a.rx;
+      c.fillStyle = '#ff5e44c7';
+      c.fillRect(x - r, 26, 2 * r, 92);
+      c.strokeStyle = '#ffac85';
+      c.lineWidth = 4;
+      c.strokeRect(x - r, 26, 2 * r, 92);
+    }
   } else if (at && !g.overload) {
     for (const q of l.spires) {
       if (Math.abs(q.s - depth) > 3) continue;
@@ -148,10 +173,14 @@ export function radar(c, g) {
   c.fillStyle = '#dceff5';
   c.font = '500 33px system-ui';
   c.fillText(
-    g.inRed
-      ? g.hidden
-        ? '低空 • 安全'
-        : '低空へ ↓'
+    l.forest
+      ? seen
+        ? 'ヘビ ' + Math.ceil(snake.s - p.s) + ' m'
+        : g.inRed && !g.low
+          ? '低空へ ↓'
+          : g.low
+            ? '低空'
+            : '上空'
       : show
         ? '岩柱 ' + Math.max(0, Math.ceil(depth - p.s)) + ' m'
         : '反響なし',

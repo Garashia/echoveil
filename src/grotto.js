@@ -9,7 +9,7 @@ const TAU = Math.PI * 2;
 const noise = createNoise3D(alea('flowstone'));
 export function sunlight(l, s) {
   let sky = clamp((s - l.length + 14) / 18);
-  for (const z of l.zones) sky = Math.max(sky, clamp(Math.min(s - z.from + 5, z.to - s + 5) / 7));
+  for (const z of l.skylights) sky = Math.max(sky, clamp(Math.min(s - z.from + 5, z.to - s + 5) / 7));
   return sky;
 }
 

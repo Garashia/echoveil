@@ -270,6 +270,14 @@ export class Sound {
         this.tone(t + 0.21, 218, 1.04, 0.169, p, 'triangle', 0.039, 57);
         this.tone(t + 0.25, 226, 1.19, 0.082, p, 'sine', 0.057, 55);
         break;
+      case 'hiss':
+        this.rush(t, 4300, 6900, 0.42, 0.45, p, 0.08);
+        this.rush(t + 0.35, 5700, 2300, 0.43, 0.32, p, 0.046);
+        break;
+      case 'snake':
+        this.rush(t, 5800, 360, 0.23, 0.64, p, 0.005);
+        this.tone(t, 183, 0.25, 0.27, p, 'triangle', 0.003, 51);
+        break;
       case 'wall':
         this.rush(t, 890, 150, 0.26, 0.56, p);
         this.tone(t, 161, 0.22, 0.205, p, 'triangle', 0.004, 63);

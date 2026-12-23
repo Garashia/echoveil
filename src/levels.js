@@ -20,14 +20,19 @@ export function section(level, s) {
 
 // The handwritten placements below are offsets from the flight path.
 // Convert once so rendering, collision tests and pickups share world coordinates.
-function cave(data) {
+function area(data) {
   function place([s, dx = 0, dy = 0]) {
     const { x, y } = section(data, s);
     return { s, x: x + dx, y: y + dy };
   }
+  // A cave skylight lights the rock but never spawns a hunter.
+  const skylights = data.skylights.map(([from, to]) => ({ from, to }));
   return {
     ...data,
-    zones: data.zones.map(([from, to]) => ({ from, to })),
+    forest: !!data.forest,
+    skylights,
+    zones: data.forest ? skylights : [],
+    snakes: (data.snakes || []).map(place),
     checkpoints: data.checkpoints.map((s) => place([s])),
     moths: data.moths.map(place),
     // [distance, lateral offset, base radius, signed fraction of tunnel height].
@@ -43,7 +48,7 @@ function cave(data) {
 }
 
 export const levels = [
-  cave({
+  area({
     name: '雫の洞窟',
     subtitle: '反響を頼りに、岩の間を飛び抜けよう',
     length: 260,
@@ -53,7 +58,7 @@ export const levels = [
       [157, 1.5],
       [219, 1.25],
     ],
-    zones: [[85, 121]],
+    skylights: [[85, 121]],
     checkpoints: [72, 171],
     moths: [
       [18, 2.3, 1],
@@ -73,9 +78,9 @@ export const levels = [
       [240, -0.55, 4.7, -0.86],
     ],
   }),
-  cave({
+  area({
     name: '風切りの峡谷',
-    subtitle: '天窓では音を抑え、鷹が来たら急降下',
+    subtitle: '上下から迫る岩柱の隙間を探そう',
     length: 335,
     phase: 1.6,
     narrows: [
@@ -84,7 +89,7 @@ export const levels = [
       [266, 1.5],
       [312, 1.5],
     ],
-    zones: [
+    skylights: [
       [76, 111],
       [211, 247],
     ],
@@ -109,9 +114,9 @@ export const levels = [
       [312, 0.35, 5, -0.9],
     ],
   }),
-  cave({
+  area({
     name: '夜明けの断崖',
-    subtitle: '３つの狩場を抜け、夜明けを目指そう',
+    subtitle: '３つの天窓を抜けて、森の入口へ',
     length: 406,
     phase: 3.75,
     narrows: [
@@ -120,7 +125,7 @@ export const levels = [
       [266, 1.95],
       [382, 2],
     ],
-    zones: [
+    skylights: [
       [72, 107],
       [186, 222],
       [308, 343],
@@ -148,5 +153,47 @@ export const levels = [
       [361, -1.65, 4.9, -0.92],
       [384, -0.4, 5.1, -0.92],
     ],
+  }),
+  area({
+    name: '月影の森',
+    subtitle: '鷹からは低空へ、ヘビからは左右へ',
+    forest: true,
+    length: 320,
+    phase: 2.4,
+    narrows: [
+      [79, 0.7],
+      [158, 0.8],
+      // The trees close in here. A bat coasting down either bank must steer again.
+      [182, 3.1],
+      [237, 0.75],
+    ],
+    skylights: [
+      [14, 64],
+      [95, 145],
+      [174, 226],
+      [255, 306],
+    ],
+    checkpoints: [84, 151, 231],
+    moths: [
+      [44, 3.6, -2.9],
+      [75, -3.4, 1],
+      [134, 2.95, -2.9],
+      [211, -3.75, -2.95],
+      [294, -3.2, -2.8],
+    ],
+    // Ordered strike planes. The first moth guides the bat around the first bite.
+    snakes: [
+      [46, 0, -2.8],
+      [75, -3.45, -2.7],
+      [111, 2.8, -2.8],
+      [136, -1.35, -2.9],
+      [166, 3.5, -2.7],
+      [193, -3.75, -2.9],
+      [219, 0, -2.8],
+      [242, 3.35, -2.7],
+      [266, -3.6, -2.8],
+      [294, 1.1, -2.9],
+    ],
+    spires: [],
   }),
 ];

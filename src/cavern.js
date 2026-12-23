@@ -9,8 +9,10 @@ import {
   Mesh,
 } from 'three';
 import { makeBat, makeHawk, makeMoth } from './fauna.js';
+import { Forest } from './forest.js';
+import { makeSnake } from './snake.js';
 import { section } from './levels.js';
-import { clamp, HUNT_TIME } from './flight.js';
+import { clamp, HUNT_TIME, SNAKE_WARN, SNAKE_RANGE } from './flight.js';
 import { chunk, STRIDE, sunlight } from './grotto.js';
 import { rockShader } from './stone.js';
 import { Raster } from './software.js';
@@ -144,7 +146,14 @@ export class Cavern {
     }
     this.damage = 0;
     this.dust = [];
-    this.tiles(0);
+    if (l.forest) {
+      if (!this.woods) this.woods = new Forest(this, l);
+      if (this.r && !this.serpents) {
+        this.serpents = [makeSnake(), makeSnake()];
+        this.critters.add(...this.serpents);
+      }
+      if (!this.r && !this.images.snake) this.images.snake = readImg('snake.webp');
+    } else this.tiles(0);
   }
   tiles(s) {
     const first = Math.floor((s - 8) / STRIDE),
@@ -274,24 +283,116 @@ export class Cavern {
     }
     if (this.r) this.r.render(this.critters, cam);
   }
+  wildlife(g, t, still) {
+    const c = this.ctx,
+      p = g.p;
+    let slot = 0;
+    for (const q of g.level.snakes) {
+      const d = q.s - p.s;
+      if (d < -0.75 || d > 48 || slot === 2) continue;
+      const ping = reached(g, q);
+      if (d > SNAKE_WARN && !ping) continue;
+      const m = clamp((11 - d) / 9);
+      const strike = m * m * (3 - 2 * m),
+        o = this.project(q.x, q.y, q.s);
+      if (!o.k) continue;
+      const ground = section(g.level, q.s);
+      const height = clamp((q.y - ground.y + ground.ry + 0.17) / 3.5, 0.82, 1.32);
+      const lift = 1.25 * (1 - strike) * height;
+      if (this.r) {
+        const obj = this.serpents[slot++];
+        obj.visible = true;
+        obj.position.set(q.x, q.y, -q.s);
+        obj.scale.y = height;
+        obj.userData.animate(still ? 0 : t, strike);
+      } else {
+        const im = this.images.snake,
+          i = Math.round(strike * 11);
+        if (im.naturalWidth)
+          c.drawImage(
+            im,
+            (i % 4) * 320,
+            Math.floor(i / 4) * 400,
+            320,
+            400,
+            o.x - 2 * o.k,
+            o.y - height * o.k,
+            4 * o.k,
+            5 * height * o.k,
+          );
+      }
+      c.save();
+      const h = o.y + o.k * lift;
+      if (d < 18 && o.k > 0) {
+        c.save();
+        c.strokeStyle = '#bdf7e6';
+        c.lineWidth = 1.1;
+        for (let i = 0; i < 3; i++) {
+          const cycle = ((still ? 0 : t * 0.7) + i / 3) % 1;
+          c.globalAlpha = 0.45 * (1 - cycle) * clamp((18 - d) / 6);
+          c.beginPath();
+          c.ellipse(
+            o.x,
+            o.y + 3.29 * height * o.k,
+            o.k * (1.1 + cycle * 0.88),
+            o.k * (0.18 + cycle * 0.19),
+            0,
+            0,
+            Math.PI * 2,
+          );
+          c.stroke();
+        }
+        c.restore();
+      }
+      glimmer(
+        c,
+        o.x,
+        h,
+        o.k * 1.38 + 8,
+        ping && d > SNAKE_WARN ? '#90ffbb' : '#ff8647',
+        0.25 + 0.14 * strike,
+      );
+      if (d > 2) {
+        const a = section(g.level, q.s);
+        const u = this.project(q.x - SNAKE_RANGE, a.y - a.ry * 0.24, q.s);
+        const v = this.project(q.x + SNAKE_RANGE, a.y - a.ry * 0.24, q.s);
+        const warn = d <= SNAKE_WARN;
+        c.lineWidth = 1.7;
+        c.strokeStyle = warn ? '#ff9469' : '#86e7b3';
+        c.globalAlpha = clamp(d / 5) * 0.91;
+        c.setLineDash([5, 5]);
+        c.beginPath();
+        c.moveTo(u.x, u.y + 9);
+        c.lineTo(u.x, u.y);
+        c.lineTo(v.x, v.y);
+        c.lineTo(v.x, v.y + 9);
+        c.stroke();
+      }
+      c.restore();
+    }
+  }
   draw(t, g, dt, still) {
     const { w, h, ctx: c, r, camera: cam } = this;
     c.clearRect(0, 0, w, h);
-    this.canvas.style.visibility = g || r ? 'visible' : 'hidden';
+    const forest = !!g?.level.forest;
+    if (this.woods) this.woods.canvas.hidden = !forest;
+    this.canvas.style.visibility = (g && !forest) || r ? 'visible' : 'hidden';
     if (r) {
       r.clear();
       this.bat.visible = this.hawk.visible = false;
       for (const m of this.moths) m.visible = false;
+      if (this.serpents) for (const n of this.serpents) n.visible = false;
     }
     if (!g) return this.paintTitle(t, still);
     this.damage = Math.max(0, this.damage - dt * 2.7);
     const { p, level: l } = g;
     this.pose(g, still);
-    this.tiles(p.s);
+    if (!forest) this.tiles(p.s);
     const next = l.checkpoints[g.checkpoint + 1];
-    const sun = sunlight(l, p.s);
+    const sun = forest ? 0 : sunlight(l, p.s);
     const alert = clamp(g.danger / HUNT_TIME);
-    if (r) {
+    if (forest) this.woods.draw(this, g, still ? 0 : t);
+    else if (r) {
       const u = this.material.uniforms;
       u.bat.value.set(p.x, p.y, -p.s);
       u.tint.value.fromArray(tint[g.index]);
@@ -361,6 +462,33 @@ export class Cavern {
       c.fillRect(-2, -2, 4, 4);
       c.restore();
     }
+    if (forest) {
+      // Draw the moving return across the stream, independent of the device's
+      // 3D path. The pale front also shows how far a short call has travelled.
+      if (!g.overload)
+        for (const pulse of g.waves) {
+          const reach = pulse.strong ? 48 : 20;
+          const r = pulse.age * 52;
+          if (r >= reach || r < 1) continue;
+          c.save();
+          c.lineWidth = 1.8;
+          c.strokeStyle = '#89fbff';
+          c.globalAlpha = 0.68 * clamp((reach - r) / 6);
+          c.beginPath();
+          for (let i = -24; i <= 24; i++) {
+            const angle = i * 0.049;
+            const x = pulse.x + Math.sin(angle) * r,
+              s = pulse.s + Math.cos(angle) * r;
+            const a = section(g.level, s);
+            const pt = this.project(x, a.y - a.ry + 0.3, s);
+            if (i === -24) c.moveTo(pt.x, pt.y);
+            else c.lineTo(pt.x, pt.y);
+          }
+          c.stroke();
+          c.restore();
+        }
+      this.wildlife(g, t, still);
+    }
     let mSlot = 0;
     const body = this.project(p.x, p.y, p.s);
     for (const [i, m] of l.moths.entries()) {
@@ -398,8 +526,15 @@ export class Cavern {
           s,
         );
         if (a.x < 0 || a.x > w || a.y < 0 || a.y > h) continue;
-        c.globalAlpha = clamp((0.06 + lit * 0.19 + sun * 0.26) * z + 0.02);
-        c.fillStyle = sun > 0.2 ? '#ffebbb' : '#b6e7ff';
+        if (forest && z > 0.81) {
+          const alpha = 0.47 + 0.36 * Math.sin((still ? 0 : t) * 2 + q * 187);
+          glimmer(c, a.x, a.y, clamp(a.k * 0.1, 4, 14), '#98ffb2', alpha * 0.75);
+          c.fillStyle = '#fff7af';
+          c.globalAlpha = alpha;
+        } else {
+          c.globalAlpha = clamp((0.06 + lit * 0.19 + sun * 0.26) * z + 0.02);
+          c.fillStyle = sun > 0.2 ? '#ffebbb' : '#b6e7ff';
+        }
         const sz = clamp(0.017 * a.k * z, 1, 2.9);
         c.fillRect(a.x, a.y, sz, sz);
       }
@@ -409,7 +544,7 @@ export class Cavern {
       bs = p.s;
     const caught = g.fall?.kind === 'caught';
     if (caught) {
-      const rise = clamp((g.fall.t - 0.2) / 1.24);
+      const rise = clamp((g.fall.t - 0.2) / 1.4);
       by += rise * rise * 9;
       bx += rise * 2;
       bs += rise * 4;
@@ -432,30 +567,31 @@ export class Cavern {
         g.braking ? 0.42 : 0.93,
       );
     }
-    if (alert > 0 || caught) {
-      const r = 1 - alert;
-      this.actor(
-        'hawk',
-        this.hawk,
-        bx + r * 2.3,
-        by + 0.35 + r * 3.1,
-        bs + r * 6,
-        3.4,
-        t,
-        0.17 * Math.sin(t * 3),
-      );
-    } else if (sun > 0.32 && !g.fall) {
-      const q = section(l, p.s + 13);
-      this.actor(
-        'hawk',
-        this.hawk,
-        q.x + Math.sin(t * 1.4) * 4.5,
-        q.y + 3.8 + Math.sin(t) * 0.75,
-        p.s + 13,
-        3.4,
-        t,
-        0.51 * Math.sin(t * 1.4),
-      );
+    // In open sky the hawk banks into view, dives and takes the bat upward.
+    // Light shining through a cave opening has no connection to predators.
+    if (forest && (!g.fall || caught)) {
+      const zone = l.zones.find((z) => p.s <= z.to + 4 && p.s >= z.from - 20);
+      if (zone || caught) {
+        const glide = 1 - alert * alert * (3 - 2 * alert),
+          far = p.s + 11;
+        const q = section(l, far),
+          bank = Math.sin(t * 1.07);
+        const x = bx + (q.x + bank * 3.4 - bx) * glide;
+        const y = by + 0.46 + (q.y + 3.55 + 0.44 * Math.sin(t * 2) - by - 0.46) * glide;
+        const spread = caught ? 3.7 : 4.1;
+        const fade = zone ? Math.min(1, (p.s - zone.from + 20) / 6, (zone.to + 4 - p.s) / 4) : 1;
+        this.actor(
+          'hawk',
+          this.hawk,
+          x,
+          y,
+          bs + 11 * glide,
+          spread * clamp(fade, 0.12, 1),
+          t,
+          glide * 0.45 * Math.cos(t * 1.07) + 0.09 * bank,
+          0.19 * Math.sin(alert * Math.PI),
+        );
+      }
     }
     if (this.r) {
       r.clearDepth();

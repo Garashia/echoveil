@@ -5,6 +5,9 @@ export const timeString = (seconds) =>
   [Math.floor(seconds / 60), Math.floor(seconds) % 60].map((n) => String(n).padStart(2, '0')).join(':');
 
 export const HUNT_TIME = 2.4;
+export const DETECT_TIME = 1.2;
+export const SNAKE_RANGE = 2.45;
+export const SNAKE_WARN = 20;
 const BAT = 0.38;
 const EPS = 1e-8;
 const countdown = (t, dt) => (t <= dt + EPS ? 0 : t - dt);
@@ -87,10 +90,18 @@ export class Flight {
     this.time = 0;
     this.losses = 0;
     this.pingCount = this.totalNoise = this.hits = 0;
-    this.quietGoal = [300, 390, 480][index];
+    this.quietGoal = [300, 390, 480, 360][index];
     this.overloadCount = 0;
     this.ended = false;
     this.respawn();
+  }
+
+  get detection() {
+    return this.danger ? 0 : countdown(DETECT_TIME, this.exposure);
+  }
+
+  get nextSnake() {
+    return this.level.snakes.find((snake) => snake.s > this.p.s + EPS) ?? null;
   }
 
   get awards() {
@@ -109,7 +120,9 @@ export class Flight {
     this.invincible = 1;
     this.touched = new Set();
     this.noise = this.cooldown = this.overload = this.quiet = this.danger = 0;
-    this.inRed = this.hidden = false;
+    this.inRed = this.hidden = this.low = false;
+    this.exposure = 0;
+    this.recenter = false;
     this.fall = null;
     this.waves = [{ ...start, age: 0, strong: true }];
     this.emit('startEcho', this.p, true);
@@ -144,12 +157,13 @@ export class Flight {
     this.emit(kind, this.p);
   }
 
-  impact() {
+  impact(kind = 'wall', at = this.p) {
     if (this.invincible) return;
     this.invincible = 1.5;
     this.hits++;
     this.hearts--;
-    this.emit('wall', this.p);
+    this.recenter = kind === 'wall';
+    this.emit(kind, at);
     if (!this.hearts) this.lose('crash');
   }
 
@@ -161,7 +175,7 @@ export class Flight {
     // Velocity is relative to the bend, so a neutral stick follows the cave.
     // Briefly guide an unsteered bat off the wall after impact. Steering
     // always takes priority and normal coasting retains the chosen offset.
-    if (this.invincible && this.hearts < 3 && !dx && !dy) {
+    if (this.recenter && this.invincible && this.hearts < 3 && !dx && !dy) {
       dx = (prev.x - p.x) * 0.32;
       dy = (prev.y - p.y) * 0.32;
     }
@@ -180,7 +194,9 @@ export class Flight {
       // Above an open roof this is a flight-height limit, not a rock.
       const open =
         v > c.ry * 0.5 &&
-        (p.s >= level.length - 14 || level.zones.some((z) => p.s >= z.from - 5 && p.s <= z.to + 5));
+        (level.forest ||
+          p.s >= level.length - 14 ||
+          level.skylights.some((z) => p.s >= z.from - 5 && p.s <= z.to + 5));
       if (!open) this.impact();
     }
     for (const rock of level.spires) {
@@ -197,21 +213,49 @@ export class Flight {
     return c;
   }
 
-  hunt(dt, c) {
+  hunt(dt, c, snake, previousS) {
     const { p, level } = this;
-    const zone = level.zones.some((z) => p.s >= z.from && p.s < z.to);
-    if (zone && !this.inRed) this.emit('warn', p);
-    this.inRed = zone;
-    this.hidden = zone && p.y < c.y - 0.24 * c.ry;
-    // Once the bird has located the bat, going quiet alone cannot shake it.
+    if (!level.forest) return;
+    this.low = p.y < c.y - 0.24 * c.ry;
+    // Compare the snake selected before moving to the position after moving.
+    // This catches the crossing even if no frame lands exactly on the strike.
+    if (snake) {
+      if (snake.s - p.s <= SNAKE_WARN + EPS && !this.touched.has(snake)) {
+        this.touched.add(snake);
+        this.emit('hiss', snake);
+      }
+      if (p.s + EPS >= snake.s && this.low && Math.abs(p.x - snake.x) <= SNAKE_RANGE) {
+        this.impact('snake', snake);
+        if (this.fall) return;
+      }
+    }
+    const zone = level.zones.find((z) => p.s + EPS >= z.from && p.s + EPS < z.to);
+    if (zone && !this.inRed) {
+      this.emit('warn', p);
+      // Only count the part of the step that was actually inside the clearing.
+      dt *= clamp((p.s - zone.from) / (p.s - previousS));
+    }
+    this.inRed = !!zone;
+    this.hidden = this.inRed && this.low;
     if (!zone || this.hidden) {
       if (this.hidden && this.danger > 0) this.emit('shelter', p);
-      this.danger = 0;
-    } else if (this.danger > 0 || this.noise > 40) {
-      if (!this.danger) this.emit('hawk', p);
-      this.danger = Math.min(HUNT_TIME, this.danger + dt);
-      if (this.danger >= HUNT_TIME - EPS) this.lose('caught');
+      this.danger = this.exposure = 0;
+      return;
     }
+    // Silence buys a short interval in the open. Once the hawk has a visual
+    // lock, the bat must actually dive or leave the clearing.
+    if (!this.danger) {
+      if (this.noise <= 40) {
+        const grace = this.detection;
+        this.exposure += dt;
+        if (dt + EPS < grace) return;
+        dt = Math.max(0, dt - grace);
+      }
+      this.emit('hawk', p);
+    }
+    // Keep the lock on an exact frame boundary without charging a whole tick.
+    this.danger = clamp(this.danger + dt, Number.EPSILON, HUNT_TIME);
+    if (this.danger >= HUNT_TIME - EPS) this.lose('caught');
   }
 
   step(dt, dx = 0, dy = 0, brake = false) {
@@ -246,9 +290,11 @@ export class Flight {
     }
 
     const { p, level } = this;
+    const snake = this.nextSnake,
+      previousS = p.s;
     const c = this.move(dt, dx, dy, brake);
     if (this.fall) return;
-    this.hunt(dt, c);
+    this.hunt(dt, c, snake, previousS);
     if (this.fall) return;
     for (const [i, m] of level.moths.entries()) {
       if (this.taken.has(i) || Math.hypot(p.s - m.s, p.x - m.x, p.y - m.y) > 1.55) continue;

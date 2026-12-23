@@ -156,7 +156,7 @@ export const levels = [
   }),
   area({
     name: '月影の森',
-    subtitle: '鷹からは低空へ、ヘビからは左右へ',
+    subtitle: '低空で鷹をかわし、短い超音波でヘビを探そう',
     forest: true,
     length: 320,
     phase: 2.4,
@@ -181,7 +181,7 @@ export const levels = [
       [211, -3.75, -2.95],
       [294, -3.2, -2.8],
     ],
-    // Ordered strike planes. The first moth guides the bat around the first bite.
+    // Ordered strike planes. The first moth guides the bat past the first snake.
     snakes: [
       [46, 0, -2.8],
       [75, -3.45, -2.7],
@@ -197,3 +197,18 @@ export const levels = [
     spires: [],
   }),
 ];
+
+// Keep the opening encounter reproducible, then mirror the remainder of the
+// route about its local centreline. The selected layout belongs to the run.
+export function levelForRun(index, mirror) {
+  const level = levels[index];
+  if (!level.forest || !mirror) return level;
+  const alternate = (at, i) =>
+    i === 0
+      ? at
+      : {
+          ...at,
+          x: 2 * section(level, at.s).x - at.x,
+        };
+  return { ...level, snakes: level.snakes.map(alternate), moths: level.moths.map(alternate) };
+}

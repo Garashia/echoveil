@@ -161,6 +161,11 @@ function head(root, mat) {
   });
   crown.oval([0, 0.033, 0.01], [0.491, 0.099, 0.592], 0x8e2137, 0, false, 24);
   crown.oval([0, -0.105, -0.295], [0.399, 0.231, 0.167], 0x4c1026);
+  const throatPad = surface(pivot, mat);
+  throatPad.oval([0, 0, 0], [0.408, 0.239, 0.19], 0x679743, 0, false, 18);
+  const chin = throatPad.finish();
+  chin.position.set(0, -0.107, -0.295);
+  chin.visible = false;
   crown.oval([0, 0.04, 0.62], [0.064, 0.042, 0.038], 0xf3db74, 0, false, 10);
   jaw.oval([0, -0.023, 0.944], [0.038, 0.026, 0.024], 0xf27773, 0, false, 9);
   for (const sign of [-1, 1]) {
@@ -276,6 +281,7 @@ function head(root, mat) {
       8,
     );
   }
+
   jaw.oval([0, -0.076, 0.452], [0.427, 0.119, 0.523], 0x9ad14a, 0, false, 22);
   jaw.oval([0, -0.009, 0.456], [0.362, 0.075, 0.483], 0xa92c4b, 0, false, 19);
   tongue.cord(
@@ -296,7 +302,8 @@ function head(root, mat) {
   fangs.position.set(0, 0.031, 0.501);
   lower.position.set(0, -0.086, -0.343);
   tip.position.set(0, -0.137, -0.22);
-  return (t, k, x, y, z) => {
+  root.userData.skull = pivot;
+  return (t, k, x, y, z, pose) => {
     pivot.position.set(x, y, z);
     pivot.rotation.set(-0.055 - 0.189 * k, 0.13 * sin(t * 2.6) * (1 - k), 0.077 * cos(t * 2.34));
     lower.rotation.x = 0.211 + k * 0.49;
@@ -304,6 +311,16 @@ function head(root, mat) {
     tip.rotation.x = 0.116 + 0.325 * k + 0.084 * cos(t * 17);
     tip.scale.z = 0.906 + 0.21 * sin(t * 15);
     tip.position.y = -0.094 - 0.004 * k;
+    tip.visible = !pose;
+    if (pose) {
+      chin.visible = pose.open < 0.47;
+      chin.scale.setScalar(Math.min(1, 1.7 - pose.open * 2.5));
+      pivot.rotation.set(-pose.pitch, pose.yaw, pose.bank);
+      lower.rotation.x = -0.109 + pose.open * 1.09;
+      lower.position.y = -0.084 + 0.016 * (1 - pose.open);
+      fangs.visible = pose.open > 0.21;
+      fangs.rotation.x = 1.28 * Math.max(1 - pose.open, pose.tuck);
+    }
   };
 }
 
@@ -342,7 +359,7 @@ function body(root, mat) {
     side = vec(),
     point = vec(),
     tangent = vec();
-  return (t, k, x, y, z) => {
+  return (t, k, x, y, z, pose) => {
     const s = 1 - k;
     const wave = sin(t * 2.35) * 0.094;
     path.points[0].set(x, y + 0.072, z - 0.247);
@@ -351,6 +368,13 @@ function body(root, mat) {
     path.points[3].set(0.456 + wave, -1.19 - 0.84 * s, -0.73 - 0.39 * s);
     path.points[4].set(-0.602 + 0.061 * sin(t * 1.9), -1.96 - 0.465 * s, -0.648);
     path.points[5].set(-0.902 - 0.181 * s, -2.52 - 0.125 * s, -0.24);
+    if (pose) {
+      // The axis of the neck stays attached to the rotating base of the skull.
+      const tilt = pose.pitch;
+      path.points[0].set(x, y - 0.247 * sin(tilt) - 0.066, z - 0.245 * cos(tilt));
+      path.points[1].set(x + 0.17, y - 0.565 * sin(tilt), z - 0.695 * cos(tilt));
+      path.points[2].set(0.46 + 0.24 * s, -0.575 - 0.5 * s, -0.655 - 0.4 * s + z * 0.39);
+    }
     up.set(0, -1, 0);
     for (let i = 0; i <= n; i++) {
       const v = i / n;
@@ -358,7 +382,9 @@ function body(root, mat) {
       path.getTangent(v, tangent);
       side.crossVectors(up, tangent).normalize();
       up.crossVectors(tangent, side).normalize();
-      const r = (0.267 + 0.051 * sin(v * 3.7)) * (1 - Math.pow(v, 6.5)) + 0.008;
+      const swallow = pose?.swell ?? 0;
+      const bulge = swallow > 0 ? 0.161 * swallow * Math.exp(-(((v - pose.throat) / 0.046) ** 2)) : 0;
+      const r = (0.267 + 0.051 * sin(v * 3.7)) * (1 - Math.pow(v, 6.5)) + 0.008 + bulge;
       for (let j = 0; j <= m; j++) {
         const a = (TAU * j) / m,
           idx = i * (m + 1) + j;
@@ -386,6 +412,11 @@ export function makeSnake() {
       z = -0.52 * s;
     animateHead(time, k, x, y, z);
     animateBody(time, k, x, y, z);
+  };
+  group.userData.capture = (time, pose) => {
+    const { x, y, z, k } = pose;
+    animateHead(time, k, x, y, z, pose);
+    animateBody(time, k, x, y, z, pose);
   };
   group.userData.animate(0, 0);
   return group;

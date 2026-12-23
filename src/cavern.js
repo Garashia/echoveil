@@ -10,9 +10,10 @@ import {
 } from 'three';
 import { makeBat, makeHawk, makeMoth } from './fauna.js';
 import { Forest } from './forest.js';
+import { Swallow } from './swallow.js';
 import { makeSnake } from './snake.js';
 import { section } from './levels.js';
-import { clamp, HUNT_TIME, SNAKE_WARN, SNAKE_RANGE } from './flight.js';
+import { clamp, HUNT_TIME, SNAKE_WARN, SWALLOW_TIME } from './flight.js';
 import { chunk, STRIDE, sunlight } from './grotto.js';
 import { rockShader } from './stone.js';
 import { Raster } from './software.js';
@@ -148,8 +149,10 @@ export class Cavern {
     this.dust = [];
     if (l.forest) {
       if (!this.woods) this.woods = new Forest(this, l);
+      this.woods.level = l;
+      if (!this.swallow) this.swallow = new Swallow(this.r);
       if (this.r && !this.serpents) {
-        this.serpents = [makeSnake(), makeSnake()];
+        this.serpents = [makeSnake(), makeSnake(), makeSnake()];
         this.critters.add(...this.serpents);
       }
       if (!this.r && !this.images.snake) this.images.snake = readImg('snake.webp');
@@ -289,10 +292,14 @@ export class Cavern {
     let slot = 0;
     for (const q of g.level.snakes) {
       const d = q.s - p.s;
-      if (d < -0.75 || d > 48 || slot === 2) continue;
-      const ping = reached(g, q);
+      if (d < -0.75 || d > 48 || (this.r && slot === this.serpents.length)) continue;
+      const ping = g.scanned(q);
       if (d > SNAKE_WARN && !ping) continue;
-      const m = clamp((11 - d) / 9);
+      const agitated = g.agitated(q);
+      const reach = g.strikeRange(q);
+      const m = ping
+        ? clamp(((agitated ? 17 : 11) - d) / (agitated ? 13 : 9))
+        : clamp((SNAKE_WARN - d) / 2.8);
       const strike = m * m * (3 - 2 * m),
         o = this.project(q.x, q.y, q.s);
       if (!o.k) continue;
@@ -323,7 +330,7 @@ export class Cavern {
       }
       c.save();
       const h = o.y + o.k * lift;
-      if (d < 18 && o.k > 0) {
+      if (d < 18 && o.k > 0 && ping) {
         c.save();
         c.strokeStyle = '#bdf7e6';
         c.lineWidth = 1.1;
@@ -349,23 +356,64 @@ export class Cavern {
         o.x,
         h,
         o.k * 1.38 + 8,
-        ping && d > SNAKE_WARN ? '#90ffbb' : '#ff8647',
+        agitated ? '#ff3f23' : ping && d > SNAKE_WARN ? '#75fff2' : '#ff8647',
         0.25 + 0.14 * strike,
       );
-      if (d > 2) {
-        const a = section(g.level, q.s);
-        const u = this.project(q.x - SNAKE_RANGE, a.y - a.ry * 0.24, q.s);
-        const v = this.project(q.x + SNAKE_RANGE, a.y - a.ry * 0.24, q.s);
-        const warn = d <= SNAKE_WARN;
-        c.lineWidth = 1.7;
-        c.strokeStyle = warn ? '#ff9469' : '#86e7b3';
-        c.globalAlpha = clamp(d / 5) * 0.91;
-        c.setLineDash([5, 5]);
+      if (ping && d > 1.2) {
+        // Project the exact low-altitude danger strip at the snake's depth.
+        // One outline spans the area a lateral dodge actually needs to clear.
+        const a = ground,
+          high = a.y - a.ry * 0.24,
+          low = a.y - a.ry + 0.2;
+        const left = Math.max(a.x - a.rx, q.x - reach),
+          right = Math.min(a.x + a.rx, q.x + reach);
+        const [u, v, b, l] = [
+          [left, high],
+          [right, high],
+          [right, low],
+          [left, low],
+        ].map(([x, y]) => this.project(x, y, q.s));
+        const warn = agitated || d < 9;
+        const alpha = clamp((d - 1.2) / 3) * clamp((g.scanUntil.get(q) - g.time) * 4);
+        const line = warn ? '#ff654d' : '#ffaf72';
+        c.globalAlpha = alpha;
+        const curtain = c.createLinearGradient(u.x, u.y, l.x, l.y);
+        curtain.addColorStop(0, warn ? '#f53f274c' : '#ff69372e');
+        curtain.addColorStop(1, '#eb330500');
         c.beginPath();
-        c.moveTo(u.x, u.y + 9);
-        c.lineTo(u.x, u.y);
+        c.moveTo(u.x, u.y);
         c.lineTo(v.x, v.y);
-        c.lineTo(v.x, v.y + 9);
+        c.lineTo(b.x, b.y);
+        c.lineTo(l.x, l.y);
+        c.closePath();
+        c.fillStyle = curtain;
+        c.fill();
+        c.strokeStyle = line;
+        c.lineWidth = 1.6;
+        c.setLineDash([5, 4]);
+        c.beginPath();
+        c.moveTo(u.x, u.y);
+        c.lineTo(v.x, v.y);
+        c.stroke();
+        c.setLineDash([]);
+        c.lineWidth = 2.5;
+        for (const [end, sgn] of [
+          [u, 1],
+          [v, -1],
+        ]) {
+          c.beginPath();
+          c.moveTo(end.x, end.y + 11);
+          c.lineTo(end.x, end.y);
+          c.lineTo(end.x + sgn * 8, end.y);
+          c.stroke();
+        }
+        c.globalAlpha = alpha * 0.6;
+        c.lineWidth = 1.1;
+        c.beginPath();
+        c.moveTo(u.x, u.y);
+        c.lineTo(l.x, l.y);
+        c.moveTo(v.x, v.y);
+        c.lineTo(b.x, b.y);
         c.stroke();
       }
       c.restore();
@@ -391,6 +439,30 @@ export class Cavern {
     const next = l.checkpoints[g.checkpoint + 1];
     const sun = forest ? 0 : sunlight(l, p.s);
     const alert = clamp(g.danger / HUNT_TIME);
+    if (g.fall?.kind === 'swallowed') {
+      // Freeze the trees behind the close-up, then draw this encounter with
+      // its own camera. No other actor or HUD marker can obscure the strike.
+      const outside = this.woods.canvas;
+      if (this.cut !== g.fall || this.cutW !== w || this.cutH !== h) {
+        this.woods.draw(this, g, t);
+        if (r) {
+          this.woods.ctx.drawImage(this.canvas, 0, 0, outside.width, outside.height);
+          r.clear();
+        }
+        this.cut = g.fall;
+        this.cutW = w;
+        this.cutH = h;
+      }
+      this.swallow.draw(c, w, h, g.fall.t);
+      const fade = clamp((g.fall.t - SWALLOW_TIME + 0.38) / 0.38);
+      const glow = c.createRadialGradient(w * 0.5, h * 0.5, 0, w * 0.5, h * 0.5, Math.hypot(w, h) * 0.59);
+      glow.addColorStop(0, 'rgba(1,5,12,' + fade + ')');
+      glow.addColorStop(0.56, 'rgba(2,7,13,' + clamp(0.04 + fade) + ')');
+      glow.addColorStop(1, 'rgba(2,5,10,' + clamp(0.84 + fade) + ')');
+      c.fillStyle = glow;
+      c.fillRect(0, 0, w, h);
+      return;
+    }
     if (forest) this.woods.draw(this, g, still ? 0 : t);
     else if (r) {
       const u = this.material.uniforms;
@@ -493,15 +565,27 @@ export class Cavern {
     const body = this.project(p.x, p.y, p.s);
     for (const [i, m] of l.moths.entries()) {
       const distance = m.s - p.s;
-      if (g.taken.has(i) || distance > 42 || distance < -1.1) continue;
+      if (g.taken.has(i) || distance > (forest ? 48 : 42) || distance < -1.1) continue;
       const ping = reached(g, m);
-      if (distance > 18 && !ping) continue;
+      if (forest ? !g.scanned(m) : distance > 18 && !ping) continue;
       const x = m.x + Math.sin(t * 3.3) * 0.11,
         y = m.y + Math.sin(t * 4.3) * 0.12;
       const u = this.project(x, y, m.s);
       glimmer(c, u.x, u.y, u.k * 1.13 + 15, '#ff9c18', 0.43);
       glimmer(c, u.x, u.y, u.k * 0.27 + 6, '#ffbc37', 0.67);
       this.actor('moth', this.moths?.[mSlot++], x, y, m.s, 0.65, t, Math.sin(t * 6) * 0.25);
+      if (forest) {
+        // The diminishing ring shows how long the moth will keep flying.
+        const left = g.remainingEcho(m);
+        c.save();
+        c.globalAlpha = 0.92;
+        c.strokeStyle = '#ffda82';
+        c.lineWidth = 1.75;
+        c.beginPath();
+        c.arc(u.x, u.y, clamp(u.k * 0.43 + 6, 10, 62), -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * left);
+        c.stroke();
+        c.restore();
+      }
       if (distance > 3.5) {
         c.save();
         c.fillStyle = '#ffdf9b';
@@ -509,7 +593,7 @@ export class Cavern {
         c.shadowBlur = 4;
         c.textAlign = 'center';
         c.font = '600 12px system-ui';
-        let labelY = u.y - Math.max(18, u.k * 0.46);
+        let labelY = u.y - Math.max(18, u.k * 0.46 + (forest ? 9 : 0));
         if (Math.abs(u.x - body.x) < body.k * 1.1 + 15 && Math.abs(labelY - body.y) < body.k * 0.45 + 11)
           labelY = body.y - body.k * 0.45 - 11;
         c.fillText(Math.round(distance) + ' m', u.x, labelY);

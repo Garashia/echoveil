@@ -1,15 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Flight, HUNT_TIME, DETECT_TIME, SNAKE_RANGE, SNAKE_WARN } from '../src/flight.js';
+import {
+  Flight,
+  HUNT_TIME,
+  DETECT_TIME,
+  SNAKE_RANGE,
+  SNAKE_WARN,
+  AGITATED_RANGE,
+  SWALLOW_TIME,
+} from '../src/flight.js';
 import { levels, section } from '../src/levels.js';
 
 const dt = 1 / 60;
 const close = (actual, expected) =>
   assert.ok(Math.abs(actual - expected) < 1e-6, `expected ${expected}, got ${actual}`);
 
-function start(index = 0) {
+function start(index = 0, mirror = false) {
   const events = [];
-  const game = new Flight(index, (name) => events.push(name));
+  const game = new Flight(index, (name) => events.push(name), mirror);
   return { game, events, count: (name) => events.filter((e) => e === name).length };
 }
 
@@ -92,11 +100,16 @@ const routes = [
   ],
 ];
 
-function fly(game, route, end = game.level.length, keys = false) {
+function fly(game, route, end = game.level.length, keys = false, scan = false) {
+  const calls = new Set();
   const button = (v) => (Math.abs(v) > 0.5 ? Math.sign(v) : 0);
   const until = game.time + game.level.length / 8 + 1;
   while (game.p.s < end - 1e-6 && !game.ended) {
     assert.ok(!game.fall && game.time < until, 'Flight interrupted at ' + game.p.s);
+    if (scan && game.level.forest) {
+      const m = game.level.moths.find((m) => m.s > game.p.s && m.s - game.p.s <= 14);
+      if (m && !calls.has(m) && !game.scanned(m) && game.echo()) calls.add(m);
+    }
     const s = Math.min(game.p.s + 1.5, game.level.length);
     const next = route.findIndex((p) => p[0] >= s);
     const [a, x, y] = route[next - 1],
@@ -138,11 +151,11 @@ for (const [index, level] of levels.entries()) {
         (keys ? 'eight-way keys' : 'analog steering'),
       () => {
         const { game, count } = start(index);
-        fly(game, routes[index], level.length, keys);
+        fly(game, routes[index], level.length, keys, true);
         assert.equal(game.ended, true);
         assert.equal(game.losses, 0);
         assert.equal(count('wall'), 0);
-        assert.equal(count('snake'), 0);
+        assert.equal(count('swallowed'), 0);
         assert.equal(count('hiss'), level.snakes.length);
         assert.equal(game.nextSnake, null);
         assert.equal(count('crystal'), level.checkpoints.length);
@@ -387,7 +400,7 @@ test('leaving a clearing cancels pursuit', () => {
 
 test('once alerted, a hawk still catches a quiet bat, then the checkpoint restores it', () => {
   const { game, events } = start(3);
-  fly(game, routes[3], 84);
+  fly(game, routes[3], 84, false, true);
   game.step(0.4, 0, 1);
   game.step(1.1);
   assert.ok(game.inRed && !game.hidden);
@@ -414,13 +427,12 @@ test('once alerted, a hawk still catches a quiet bat, then the checkpoint restor
   assert.equal(game.danger, 0);
   assert.equal(game.noise, 0);
   assert.deepEqual([...game.taken], [0, 1]);
-  assert.equal(game.waves.length, 1);
-  assert.equal(game.waves[0].strong, true);
-  assert.equal(game.pingCount, 1);
+  assert.equal(game.waves.length, 0);
+  assert.equal(game.pingCount, 3);
   assert.equal(game.nextSnake.s, 111);
 });
 
-test('low straight flight gives one warning and one bite, also while braking', () => {
+test('low straight flight gives a last-moment hiss and an instant loss even with full hearts and immunity', () => {
   for (const slow of [false, true]) {
     const { game, count } = start(3);
     const first = game.nextSnake;
@@ -432,15 +444,18 @@ test('low straight flight gives one warning and one bite, also while braking', (
     assert.equal(count('hiss'), 1);
     game.step(SNAKE_WARN / speed - dt, 0, 0, slow);
     assert.equal(game.hearts, 3);
+    game.invincible = 1;
     game.step(dt * 2, 0, 0, slow);
-    assert.equal(game.hearts, 2);
-    assert.equal(game.hits, 1);
+    assert.equal(game.hearts, 3);
+    assert.equal(game.fall.kind, 'swallowed');
+    assert.equal(game.fall.snake, first);
+    assert.equal(game.losses, 1);
     assert.equal(game.awards[1], false);
     assert.equal(game.nextSnake.s, 75);
     game.step(0.2, 0, 0, slow);
     assert.ok(game.low && game.hidden);
     assert.equal(count('hawk'), 0);
-    assert.equal(count('snake'), 1);
+    assert.equal(count('swallowed'), 1);
     assert.equal(count('wall'), 0);
   }
 });
@@ -460,9 +475,9 @@ test('snake strike depends on lateral position and altitude, even between cleari
       [snake.s, snake.x - c.x + x, y],
       [snake.s + 4, snake.x - c.x + x, y],
     ];
-    fly(game, route, snake.s + 1);
+    fly(game, route, snake.s);
     assert.ok(!game.inRed);
-    assert.equal(count('snake'), bite);
+    assert.equal(count('swallowed'), bite);
   }
 });
 
@@ -483,18 +498,78 @@ test('choosing one low lane at launch and coasting cannot bypass the forest', ()
   }
 });
 
-test('a final bite causes an immediate crash and a clean retry', () => {
-  const { game, count } = start(3);
+test('one-heart contact triggers swallowing for 2.8 seconds and retains the same layout', () => {
+  const { game, count } = start(3, true);
+  const snakes = game.level.snakes;
   game.step(0.4, 0, -1);
   game.hearts = 1;
-  game.step(5.4);
-  assert.equal(game.fall.kind, 'crash');
-  assert.equal(count('snake'), 1);
+  game.step(46 / 8 - 0.4);
+  assert.equal(game.fall.kind, 'swallowed');
+  assert.equal(count('swallowed'), 1);
   assert.equal(count('wall'), 0);
-  game.step(2.2);
+  assert.equal(count('crash'), 0);
+  assert.equal(game.echo(), false);
+  assert.equal(SWALLOW_TIME, 2.8);
+  game.step(SWALLOW_TIME - dt, 0, 1);
+  assert.equal(game.fall.kind, 'swallowed');
+  game.step(dt);
   assert.equal(game.hearts, 3);
   assert.equal(game.nextSnake.s, 46);
   assert.equal(game.fall, null);
+  assert.equal(game.level.snakes, snakes);
+  assert.equal(game.waves.length, 0);
+});
+
+for (const mirror of [false, true]) {
+  const route = routes[3].map(([s, x, y]) => [s, mirror && s > 49 ? -x : x, y]);
+  for (const keys of [false, true]) {
+    test(
+      'forest ' +
+        (mirror ? 'mirrored' : 'original') +
+        ' layout three stars with five short calls and ' +
+        (keys ? 'keys' : 'analog control'),
+      () => {
+        const { game, count } = start(3, mirror);
+        fly(game, route, game.level.length, keys, true);
+        assert.equal(game.ended, true);
+        assert.deepEqual(game.awards, [true, true, true]);
+        assert.equal(game.pingCount, 5);
+        assert.equal(count('swallowed'), 0);
+        assert.equal(count('agitate'), 0);
+        assert.equal(count('hawk'), 0);
+        assert.equal(count('hiss'), 10);
+        assert.equal(game.taken.size, 5);
+      },
+    );
+  }
+  test('silent flight passes every moth without awakening any, layout mirror=' + mirror, () => {
+    const { game, count } = start(3, mirror);
+    assert.equal(count('startEcho'), 0);
+    assert.deepEqual(game.waves, []);
+    fly(game, route);
+    assert.equal(game.ended, true);
+    assert.equal(game.taken.size, 0);
+    assert.equal(game.pingCount, 0);
+    assert.equal(game.scanUntil.size, 0);
+    assert.equal(count('scan'), 0);
+    assert.equal(game.awards[0], false);
+  });
+}
+
+test('forest variation mirrors subsequent snakes and moths, preserving the first pair', () => {
+  const a = start(3, false).game.level;
+  const b = start(3, true).game.level;
+  for (const name of ['snakes', 'moths']) {
+    assert.deepEqual(a[name][0], b[name][0]);
+    for (let i = 1; i < a[name].length; i++) {
+      const p = a[name][i],
+        q = b[name][i];
+      const c = section(a, p.s);
+      close(p.x - c.x, c.x - q.x);
+      close(p.y, q.y);
+      close(p.s, q.s);
+    }
+  }
 });
 
 test('the quiet award counts full calls despite recovery or time spent silent', () => {
@@ -520,4 +595,168 @@ test('a checkpoint retry cannot erase a capture or earn a perfect run', () => {
   f.respawn();
   f.taken = new Set([0, 1, 2, 3, 4]);
   assert.deepEqual(f.awards, [true, false, false]);
+});
+
+function lowAt(s) {
+  const run = start(3);
+  run.game.step(0.4, 0, -1);
+  run.game.step(s / 8 - 0.4);
+  return run;
+}
+
+const distance = (a, b) => Math.hypot(a.s - b.s, a.x - b.x, a.y - b.y);
+
+test('a short call reveals a snake only when the wave reaches it, then fades during braking', () => {
+  const { game, count } = lowAt(28);
+  const snake = game.nextSnake;
+  const wait = distance(game.p, snake) / 52;
+  assert.equal(game.scanned(snake), false);
+  assert.equal(game.agitated(snake), false);
+  assert.ok(game.echo());
+  game.step(wait - dt, 0, 0, true);
+  assert.equal(game.scanned(snake), false);
+  game.step(dt, 0, 0, true);
+  assert.equal(game.scanned(snake), true);
+  assert.equal(game.agitated(snake), false);
+  assert.equal(game.strikeRange(snake), SNAKE_RANGE);
+  game.step(2.3 - dt, 0, 0, true);
+  assert.equal(game.scanned(snake), true);
+  game.step(dt, 0, 0, true);
+  assert.equal(game.scanned(snake), false);
+  assert.equal(count('agitate'), 0);
+  assert.ok(game.echo());
+  game.step(0.4, 0, 0, true);
+  assert.equal(game.scanned(snake), true);
+});
+
+test('a strong call reveals all targets in range for 4.5 seconds, provoking only the near snake', () => {
+  const { game, count } = lowAt(28);
+  const [near, far, third] = game.level.snakes;
+  const wait = distance(game.p, near) / 52;
+  assert.ok(distance(game.p, far) > 20 && distance(game.p, far) < 48);
+  assert.ok(game.echo(true));
+  game.step(wait - dt, 0, 0, true);
+  assert.equal(game.scanned(near), false);
+  assert.equal(game.agitated(near), false);
+  game.step(dt, 0, 0, true);
+  assert.ok(game.scanned(near) && game.agitated(near));
+  assert.equal(game.strikeRange(near), AGITATED_RANGE);
+  assert.equal(game.scanned(far), false);
+  game.step(0.65, 0, 0, true);
+  assert.ok(game.scanned(far));
+  assert.equal(game.agitated(far), false);
+  assert.equal(game.scanned(third), false);
+  assert.equal(count('agitate'), 1);
+  assert.equal(game.agitated(game.level.moths[0]), false);
+  game.step(0.75, 1, 0, true);
+  game.step(4.5 - 0.65 - 0.75 - dt, 0, 0, true);
+  assert.ok(game.scanned(near));
+  assert.equal(game.agitated(near), false);
+  assert.equal(game.fall, null);
+  game.step(dt, 0, 0, true);
+  assert.equal(game.scanned(near), false);
+});
+
+test('scan range is spherical and uses the fixed call origin, including the 20m boundary', () => {
+  for (const strong of [true, false]) {
+    for (const extraX of [0, 1]) {
+      const { game } = lowAt(26);
+      const snake = game.nextSnake;
+      game.p.x = snake.x + extraX;
+      game.p.y = snake.y;
+      close(distance(game.p, snake), Math.hypot(20, extraX));
+      assert.ok(game.echo(strong));
+      game.step(0.5, 1, 0);
+      assert.equal(game.scanned(snake), strong || !extraX);
+      assert.equal(game.agitated(snake), strong && !extraX);
+    }
+  }
+});
+
+test('a strong scan outside 48m in 3D misses even as the bat moves closer', () => {
+  const { game } = lowAt(27);
+  const snake = game.level.snakes[1];
+  assert.equal(snake.s, 75);
+  assert.ok(distance(game.p, snake) > 48);
+  assert.ok(game.echo(true));
+  game.step(1);
+  assert.equal(game.scanned(snake), false);
+  assert.ok(distance(game.p, snake) < 48);
+});
+
+test('overload masks detections without stopping a provoked strike, then the retry clears both', () => {
+  const { game, count } = lowAt(28);
+  const snake = game.nextSnake;
+  assert.ok(game.echo(true));
+  game.step(0.75);
+  assert.ok(game.scanned(snake));
+  assert.equal(game.echo(true), false);
+  assert.ok(game.overload);
+  assert.equal(game.scanned(snake), false);
+  assert.equal(game.agitated(snake), true);
+  game.step(1.5);
+  assert.equal(game.fall.kind, 'swallowed');
+  game.step(SWALLOW_TIME);
+  assert.equal(game.scanned(snake), false);
+  assert.equal(game.agitated(snake), false);
+  assert.equal(game.strikeRange(snake), SNAKE_RANGE);
+  assert.equal(game.scanUntil.size, 0);
+  assert.equal(count('respawn'), 1);
+});
+
+test('a strong call can lead to swallowing in a lane safe after a short call', () => {
+  for (const strong of [false, true]) {
+    const { game, count } = start(3);
+    const route = [
+      [0, 0, 0],
+      [14, 3.15, -2.8],
+      [50, 3.15, -2.8],
+    ];
+    fly(game, route, 30);
+    game.echo(strong);
+    fly(game, route, 46);
+    assert.equal(count('agitate'), Number(strong));
+    assert.equal(count('swallowed'), Number(strong));
+    assert.equal(game.losses, Number(strong));
+  }
+});
+
+test('a second call refreshes an awakening, but a sleeping moth remains uncollectible', () => {
+  for (const refresh of [false, true]) {
+    const { game } = start(3);
+    fly(game, routes[3], 28);
+    const moth = game.level.moths[0];
+    game.echo();
+    game.step(1.8, 0, 0, true);
+    assert.ok(game.scanned(moth));
+    if (refresh) game.echo();
+    game.step(1, 0, 0, true);
+    assert.equal(game.scanned(moth), refresh);
+    fly(game, routes[3], 45);
+    assert.equal(game.taken.has(0), refresh);
+  }
+});
+
+test('swallowing after a checkpoint preserves collected moths and resets active pulses', () => {
+  for (const mirror of [false, true]) {
+    const { game } = start(3, mirror);
+    const route = routes[3].slice(0, 6).map(([s, x, y]) => [s, mirror && s > 49 ? -x : x, y]);
+    const x = mirror ? -2.8 : 2.8;
+    route.push([88, 0, -2.9], [100, x, -2.9], [116, x, -2.9]);
+    fly(game, route, 104, false, true);
+    assert.ok(game.echo());
+    fly(game, route, 111);
+    assert.equal(game.fall.kind, 'swallowed');
+    assert.equal(game.checkpoint, 0);
+    assert.equal(game.taken.size, 2);
+    game.step(SWALLOW_TIME - game.fall.t);
+    assert.equal(game.p.s, 84);
+    assert.equal(game.taken.size, 2);
+    assert.equal(game.mirror, mirror);
+    assert.equal(game.nextSnake.s, 111);
+    assert.equal(game.waves.length, 0);
+    assert.equal(game.scanUntil.size, 0);
+    assert.equal(game.scanned(game.nextSnake), false);
+    assert.equal(game.pendingScans.length, 0);
+  }
 });

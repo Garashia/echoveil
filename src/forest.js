@@ -42,27 +42,38 @@ void main(){
   vec3 pos=P-cameraPosition;
   float depth=-pos.z;
   float fog=1.-exp(-.00081*depth*depth);
-  float bloom=0.,wave=0.;
+  // A sphere expands from each call. Its sharp leading edge and its
+  // phosphorescent tail are timed by the same world distance as the animals.
+  vec4 leaf=vec4(0.);
+  if(feature>1.5){
+    leaf=texture2D(flora,st);
+    if(leaf.a<.18||depth<.8)discard;
+  }
+  float bloom=0.,wave=0.,edge=0.;
   for(int i=0;i<6;i++){
     vec4 w=waves[i];
     if(w.w==0.)break;
     float d=distance(w.xyz,P);
     float lag=abs(w.w)-d/52.;
     float radius=w.w>0.?48.:20.;
-    float alpha=smoothstep(-.02,.012,lag)*(1.-smoothstep(radius*.85,radius,d));
-    bloom=max(bloom,alpha*(1.-smoothstep(0.,w.w>0.?3.7:1.85,lag)));
-    wave=max(wave,alpha*(1.-smoothstep(0.,.078,lag)));
+    float span=w.w>0.?3.7:1.85;
+    float reach=1.-smoothstep(radius*.82,radius,d);
+    float alpha=smoothstep(-.009,.006,lag)*reach;
+    bloom=max(bloom,alpha*(1.-smoothstep(.19*span,span,lag)));
+    wave=max(wave,alpha*(1.-smoothstep(.008,.103,lag)));
+    edge=max(edge,reach*(1.-smoothstep(.002,.011,abs(lag-.007))));
   }
   vec3 haze=vec3(.22,.406,.50);
   vec3 col;
   float opacity=1.;
   float fade=1.-smoothstep(50.,67.,depth);
   if(feature>1.5){
-    vec4 leaf=texture2D(flora,st);
-    if(leaf.a<.18||depth<.8)discard;
-    col=leaf.rgb*(.75+bloom*.57)+vec3(.002,.012,.017);
-    col+=vec3(.025,.122,.125)*bloom*st.y;
-    col*=.68+.32*smoothstep(0.,.25,st.y);
+    // The upper third of the atlas contains all of the treetops.
+    float crown=smoothstep(.43,.85,st.y);
+    col=(leaf.rgb*.75+vec3(.002,.012,.017))*(.11+.89*crown);
+    float needle=.065+leaf.g*1.14+leaf.b*.22;
+    col+=vec3(.15,1.,.92)*needle*bloom*(1.-.42*crown);
+    fog*=mix(.28,1.,crown);
     opacity=leaf.a*fade*smoothstep(.8,2.8,depth);
     if(opacity<.04)discard;
     fog*=.89;
@@ -71,8 +82,10 @@ void main(){
     vec3 n=normalize(cross(dFdx(P),dFdy(P)));
     float f=texture2D(soil,st).r;
     float l=.42+.8*max(0.,dot(n,vec3(-.54,.67,-.48)));
-    col=mix(vec3(.014,.034,.054),vec3(.09,.242,.186),f*f*2.5)*l*(.73+bloom*.87);
-    col+=vec3(.035,.086,.132)*max(0.,f-.44);
+    float sheen=pow(1.-abs(dot(n,normalize(pos))),3.);
+    col=vec3(.002,.005,.009)+vec3(.006,.023,.021)*f*f*l;
+    col+=bloom*(vec3(.06,.72,.71)*(.07+f*f*1.7)*l+vec3(.12,.52,.68)*sheen*f);
+    fog*=.31;
   }else{
     // Stream under the flight path. Lunar glints are broken up by two
     // independent bands of ripples moving in world space.
@@ -82,16 +95,61 @@ void main(){
     float offset=(pos.x+.18*depth)/max(depth,1.);
     float light=exp(-abs(offset+.045*(d-e))*(15.+d*4.));
     float crest=pow(max(0.,e+d-.4),4.);
-    col=vec3(.006,.032,.053)+vec3(.045,.145,.19)*crest;
+    col=vec3(.002,.008,.014)+vec3(.017,.055,.093)*crest;
     col+=vec3(.48,.8,.88)*light*(.1+1.8*crest)*smoothstep(2.,16.,depth);
-    col+=vec3(.016,.11,.115)*bloom*(.5+crest);
-    fog*=.83;
+    col+=vec3(.055,.46,.58)*bloom*(.24+crest*.73+.23*light);
+    fog*=.41;
   }
-  col+=vec3(.1,.8,.87)*wave;
   col=mix(col,haze,fog);
+  col+=vec3(.02,.53,.55)*wave+vec3(.57,.98,1.)*edge;
   if(feature<1.5)opacity=fade;
   gl_FragColor=vec4(col,opacity);
 }`;
+
+// CPU rendering uses the same silhouette for moonlight and echolocation.
+// Bake the two looks once rather than filtering hundreds of images per frame.
+function echoLeaves(plant, index) {
+  const lit = document.createElement('canvas');
+  lit.width = plant.width / 2;
+  lit.height = plant.height / 2;
+  const bright = lit.getContext('2d');
+  bright.drawImage(plant, 0, 0, lit.width, lit.height);
+  bright.globalCompositeOperation = 'source-atop';
+  bright.fillStyle = index < 4 ? '#12d4cf32' : '#1debd836';
+  bright.fillRect(0, 0, lit.width, lit.height);
+  bright.globalCompositeOperation = 'lighter';
+  bright.drawImage(plant, 0, 0, lit.width, lit.height);
+  // Feather the exposed bases where the projected cards meet the banks.
+  bright.globalCompositeOperation = 'destination-in';
+  const base = bright.createLinearGradient(0, lit.height * (index < 4 ? 0.92 : 0.72), 0, lit.height);
+  base.addColorStop(0, '#000');
+  base.addColorStop(1, '#0000');
+  bright.fillStyle = base;
+  bright.fillRect(0, 0, lit.width, lit.height);
+  const normal = plant.getContext('2d');
+  normal.globalCompositeOperation = 'source-atop';
+  const dark = normal.createLinearGradient(0, 0, 0, plant.height);
+  dark.addColorStop(0, index < 4 ? '#00030800' : '#000308b9');
+  dark.addColorStop(0.79, '#000308e5');
+  normal.fillStyle = dark;
+  normal.fillRect(0, 0, plant.width, plant.height);
+  normal.globalCompositeOperation = 'source-over';
+  return lit;
+}
+
+// Midpoints are the full steady return. Extra energy adds the crest.
+const terrainRamp = (water) =>
+  Array.from({ length: 97 }, (_, i) => {
+    const e = Math.min(1, i / 32),
+      crest = clamp((i - 32) / 19),
+      core = clamp((i - 51) / 36);
+    const r = 1 + 7 * e + 12 * crest + 124 * core;
+    const g = (water ? 8 : 5) + (water ? 63 : 49) * e + 124 * crest + 68 * core;
+    const b = (water ? 17 : 8) + (water ? 77 : 46) * e + 120 * crest + 85 * core;
+    return 'rgb(' + Math.round(r) + ',' + Math.round(g) + ',' + Math.round(b) + ')';
+  });
+const waterLight = terrainRamp(true),
+  mossLight = terrainRamp(false);
 
 function fan() {
   const xyz = [],
@@ -236,7 +294,7 @@ export class Forest {
           }),
       );
       for (const m of this.materials) m.forceSinglePass = true;
-    }
+    } else this.echoPlants = this.plants.map(echoLeaves);
   }
   extend(s) {
     const from = Math.floor((s - 6) / span),
@@ -335,21 +393,33 @@ export class Forest {
     const gradient = c.createLinearGradient(0, horizon, 0, h);
     for (const [stop, color] of [
       [0, '#376b7900'],
-      [0.16, '#1c4656'],
-      [0.6, '#051a26'],
-      [1, '#020b12'],
+      [0.16, '#0b1f2a'],
+      [0.6, '#01060a'],
+      [1, '#01040a'],
     ])
       gradient.addColorStop(stop, color);
     c.fillStyle = gradient;
     c.fillRect(0, horizon, w, h - horizon);
-    const glow = (d) => {
-      for (const q of g.waves) {
-        const dist = d + p.s - q.s,
-          lag = q.age - dist / 52;
-        if (!g.overload && dist < (q.strong ? 48 : 20) && lag >= 0)
-          return clamp(1 - lag / (q.strong ? 3.7 : 1.85));
+    const pulses = g.overload ? [] : g.waves;
+    const smooth = (a) => a * a * (3 - 2 * a);
+    // A level of 1 is full afterglow. Values above 1 light the wavefront.
+    const glow = (x, y, s) => {
+      let value = 0;
+      for (const q of pulses) {
+        const r = q.strong ? 48 : 20;
+        const d2 = (x - q.x) ** 2 + (y - q.y) ** 2 + (s - q.s) ** 2;
+        if (d2 >= r * r) continue;
+        const d = Math.sqrt(d2);
+        const lag = q.age - d / 52;
+        if (lag < -0.009) continue;
+        const span = q.strong ? 3.7 : 1.85;
+        const reach = smooth(clamp((r - d) / (0.18 * r)));
+        const tail = 1 - smooth(clamp((lag / span - 0.19) / 0.81));
+        const front = smooth(clamp((lag + 0.009) / 0.015)) * (1 - smooth(clamp((lag - 0.008) / 0.095)));
+        const edge = clamp(1 - Math.abs(lag - 0.007) / 0.019);
+        value = Math.max(value, reach * (tail + 0.62 * front + 1.45 * edge));
       }
-      return 0;
+      return value;
     };
     const buckets = Array.from({ length: 68 }, () => []);
     for (const { p: plants } of this.sectors.values())
@@ -376,22 +446,38 @@ export class Forest {
     };
     const point = (s, side) => {
       const { a, width, y } = shore(l, s, side);
-      return [edge(a.x + side * width, y, s), edge(a.x + side * 18, y + 1.7, s)];
+      const x = a.x + side * width;
+      return [edge(x, y, s), edge(a.x + side * 18, y + 1.7 + noise(x * 0.22, s * 0.51), s), glow(x, y, s)];
     };
+    const surface = (a, b, u, v, far, near, ramp) => {
+      const first = ramp[Math.min(96, Math.round(far * 32))];
+      const last = ramp[Math.min(96, Math.round(near * 32))];
+      if (first !== last) {
+        const fill = c.createLinearGradient(0, (a.y + b.y) * 0.5, 0, (v.y + u.y) * 0.5);
+        fill.addColorStop(0, first);
+        fill.addColorStop(1, last);
+        c.fillStyle = fill;
+      } else c.fillStyle = first;
+      quad(a, b, u, v);
+      if (near > 0.08 || far > 0.08) {
+        c.strokeStyle = c.fillStyle;
+        c.stroke();
+      }
+    };
+    c.lineWidth = 1.2;
+    c.lineJoin = 'round';
     let left = point(p.s + 64, -1),
       right = point(p.s + 64, 1);
     for (let d = 63; d >= -4; d--) {
       const s = p.s + d,
         west = point(s, -1),
         east = point(s, 1),
-        echo = glow(d),
+        echo = (west[2] + east[2]) * 0.5,
         fog = clamp((d - 7) / 58);
       c.globalAlpha = 1 - fog;
-      c.fillStyle = echo > 0.3 ? '#102d37' : '#091e26';
-      quad(left[0], right[0], east[0], west[0]);
-      c.fillStyle = echo > 0.3 ? '#0b2927' : '#06171a';
-      quad(left[0], left[1], west[1], west[0]);
-      quad(right[0], right[1], east[1], east[0]);
+      surface(left[0], right[0], east[0], west[0], (left[2] + right[2]) * 0.5, echo, waterLight);
+      surface(left[0], left[1], west[1], west[0], left[2], west[2], mossLight);
+      surface(right[0], right[1], east[1], east[0], right[2], east[2], mossLight);
       for (let j = 0; j < 11; j++) {
         const a = Math.sin((Math.floor(s) * 31 + j) * 75.9) * 0.49 + 0.5;
         const k = ((s % 1) + j / 11) % 1;
@@ -418,8 +504,25 @@ export class Forest {
           o.k > view.f * 0.9
         )
           continue;
-        c.globalAlpha = (1 - fog * 0.98) * clamp((q.s - p.s + 3.6) / 1.8);
-        c.drawImage(this.plants[q.id], o.x - size * 0.5, o.y - q.h * o.k, size, q.h * o.k);
+        const opacity = (1 - fog * 0.98) * clamp((q.s - p.s + 3.6) / 1.8);
+        const light = glow(q.x, q.y + q.h * 0.36, q.s);
+        const x = o.x - size * 0.5,
+          height = q.h * o.k,
+          y = o.y - height;
+        if (light < 0.985) {
+          c.globalAlpha = opacity;
+          c.drawImage(this.plants[q.id], x, y, size, height);
+        }
+        if (light > 0.012) {
+          c.globalAlpha = opacity * Math.min(1, light);
+          c.drawImage(this.echoPlants[q.id], x, y, size, height);
+          if (light > 1.14) {
+            c.globalCompositeOperation = 'lighter';
+            c.globalAlpha = opacity * clamp((light - 1) * 0.77);
+            c.drawImage(this.echoPlants[q.id], x, y, size, height);
+            c.globalCompositeOperation = 'source-over';
+          }
+        }
       }
     }
     c.globalAlpha = 1;

@@ -1,4 +1,4 @@
-import { levels, section } from './levels.js';
+import { levels, levelForRun, section } from './levels.js';
 
 export const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 export const timeString = (seconds) =>
@@ -7,7 +7,9 @@ export const timeString = (seconds) =>
 export const HUNT_TIME = 2.4;
 export const DETECT_TIME = 1.2;
 export const SNAKE_RANGE = 2.45;
-export const SNAKE_WARN = 20;
+export const AGITATED_RANGE = 3.7;
+export const SNAKE_WARN = 4;
+export const SWALLOW_TIME = 2.8;
 const BAT = 0.38;
 const EPS = 1e-8;
 const countdown = (t, dt) => (t <= dt + EPS ? 0 : t - dt);
@@ -81,10 +83,12 @@ function slide(p, x, y) {
 }
 
 export class Flight {
-  constructor(index, emit = () => {}) {
+  constructor(index, emit = () => {}, mirror) {
     this.index = index;
-    this.level = levels[index];
+    this.mirror = levels[index].forest && (mirror ?? Math.random() < 0.5);
+    this.level = levelForRun(index, this.mirror);
     this.emit = emit;
+    this.scanTargets = this.level.forest ? [...this.level.snakes, ...this.level.moths] : [];
     this.checkpoint = -1;
     this.taken = new Set();
     this.time = 0;
@@ -102,6 +106,23 @@ export class Flight {
 
   get nextSnake() {
     return this.level.snakes.find((snake) => snake.s > this.p.s + EPS) ?? null;
+  }
+
+  scanned(target) {
+    return !this.overload && this.time + EPS < (this.scanUntil.get(target) ?? 0);
+  }
+
+  remainingEcho(target) {
+    if (!this.scanned(target)) return 0;
+    return clamp((this.scanUntil.get(target) - this.time) / this.scanDuration.get(target));
+  }
+
+  agitated(snake) {
+    return this.alerted.has(snake);
+  }
+
+  strikeRange(snake) {
+    return this.agitated(snake) ? AGITATED_RANGE : SNAKE_RANGE;
   }
 
   get awards() {
@@ -124,8 +145,15 @@ export class Flight {
     this.exposure = 0;
     this.recenter = false;
     this.fall = null;
-    this.waves = [{ ...start, age: 0, strong: true }];
-    this.emit('startEcho', this.p, true);
+    this.pendingScans = [];
+    this.scanUntil = new Map();
+    this.scanDuration = new Map();
+    this.alerted = new Set();
+    this.waves = [];
+    if (!this.level.forest) {
+      this.waves.push({ ...start, age: 0, strong: true });
+      this.emit('startEcho', this.p, true);
+    }
   }
 
   echo(strong = false) {
@@ -147,23 +175,51 @@ export class Flight {
     const { s, x, y } = this.p;
     this.waves.unshift({ s, x, y, age: 0, strong });
     this.waves.length = Math.min(6, this.waves.length);
+    // Distance is measured from the call's origin, not the moving bat.
+    for (const target of this.scanTargets) {
+      if (target.s <= s) continue;
+      const d = Math.hypot(target.s - s, target.x - x, target.y - y);
+      if (d > (strong ? 48 : 20) + EPS) continue;
+      const arrival = this.time + d / 52;
+      const agitate = strong && d <= 20 + EPS && this.level.snakes.includes(target);
+      this.pendingScans.push({ target, arrival, until: arrival + (strong ? 4.5 : 2.3), agitate });
+    }
     this.emit('echo', this.p, strong);
     return true;
   }
 
-  lose(kind) {
-    this.fall = { kind, t: 0 };
-    this.losses++;
-    this.emit(kind, this.p);
+  receiveScans() {
+    for (let i = this.pendingScans.length - 1; i >= 0; i--) {
+      const { target, arrival, until, agitate } = this.pendingScans[i];
+      if (this.time + EPS < arrival) continue;
+      this.pendingScans.splice(i, 1);
+      if (target.s < this.p.s) continue;
+      if (until > (this.scanUntil.get(target) ?? 0)) {
+        this.scanUntil.set(target, until);
+        this.scanDuration.set(target, until - arrival);
+      }
+      this.emit('scan', target);
+      if (agitate && !this.agitated(target)) {
+        this.alerted.add(target);
+        this.emit('agitate', target);
+      }
+    }
   }
 
-  impact(kind = 'wall', at = this.p) {
+  lose(kind, snake) {
+    this.fall = { kind, t: 0 };
+    if (snake) this.fall.snake = snake;
+    this.losses++;
+    this.emit(kind, this.p, snake);
+  }
+
+  impact() {
     if (this.invincible) return;
     this.invincible = 1.5;
     this.hits++;
     this.hearts--;
-    this.recenter = kind === 'wall';
-    this.emit(kind, at);
+    this.recenter = true;
+    this.emit('wall', this.p);
     if (!this.hearts) this.lose('crash');
   }
 
@@ -224,9 +280,12 @@ export class Flight {
         this.touched.add(snake);
         this.emit('hiss', snake);
       }
-      if (p.s + EPS >= snake.s && this.low && Math.abs(p.x - snake.x) <= SNAKE_RANGE) {
-        this.impact('snake', snake);
-        if (this.fall) return;
+      if (p.s + EPS >= snake.s) {
+        if (this.low && Math.abs(p.x - snake.x) <= this.strikeRange(snake)) {
+          this.lose('swallowed', snake);
+          return;
+        }
+        this.alerted.delete(snake);
       }
     }
     const zone = level.zones.find((z) => p.s + EPS >= z.from && p.s + EPS < z.to);
@@ -272,12 +331,14 @@ export class Flight {
     this.waves = this.waves.filter((w) => w.age < (w.strong ? 6.5 : 3));
     if (this.fall) {
       this.fall.t += dt;
-      if (this.fall.t >= 2.1 - EPS) {
+      const duration = this.fall.kind === 'swallowed' ? SWALLOW_TIME : 2.1;
+      if (this.fall.t >= duration - EPS) {
         this.respawn();
         this.emit('respawn', this.p);
       }
       return;
     }
+    if (this.pendingScans.length) this.receiveScans();
     this.invincible = countdown(this.invincible, dt);
     this.cooldown = countdown(this.cooldown, dt);
     if (this.overload) {
@@ -297,6 +358,7 @@ export class Flight {
     this.hunt(dt, c, snake, previousS);
     if (this.fall) return;
     for (const [i, m] of level.moths.entries()) {
+      if (level.forest && !this.scanned(m)) continue;
       if (this.taken.has(i) || Math.hypot(p.s - m.s, p.x - m.x, p.y - m.y) > 1.55) continue;
       this.taken.add(i);
       this.hearts = Math.min(3, this.hearts + 1);

@@ -1,5 +1,5 @@
 import { section } from './levels.js';
-import { clamp, SNAKE_RANGE, SNAKE_WARN } from './flight.js';
+import { clamp } from './flight.js';
 import { reached } from './cavern.js';
 
 // Horizontal travel is displayed as a ribbon in the pause menu. Obstacles
@@ -35,8 +35,10 @@ export function drawChart(canvas, g) {
   }
   for (const [i, m] of l.moths.entries()) {
     if (
-      m.s > g.p.s + 18 &&
-      !g.memory.some((w) => Math.abs(m.s - w.s) < Math.min(w.r, (g.time - w.time) * 52))
+      l.forest
+        ? !g.discovered.has(m)
+        : m.s > g.p.s + 18 &&
+          !g.memory.some((w) => Math.abs(m.s - w.s) < Math.min(w.r, (g.time - w.time) * 52))
     )
       continue;
     c.fillStyle = g.taken.has(i) ? '#706345' : '#ffcf6e';
@@ -45,11 +47,7 @@ export function drawChart(canvas, g) {
     c.fill();
   }
   for (const q of l.snakes) {
-    if (
-      q.s > g.p.s + SNAKE_WARN &&
-      !g.memory.some((w) => Math.abs(q.s - w.s) < Math.min(w.r, (g.time - w.time) * 52))
-    )
-      continue;
+    if (!g.discovered.has(q)) continue;
     c.fillStyle = '#ff846b';
     c.beginPath();
     c.moveTo(x(q.s) - 14, 202);
@@ -92,7 +90,7 @@ export function radar(c, g) {
   const at = l.spires.find((q) => q.s >= p.s - 1.7);
   const depth = at?.s ?? p.s;
   const snake = g.nextSnake;
-  const seen = snake && (snake.s - p.s <= SNAKE_WARN || reached(g, snake) > 0.03);
+  const seen = snake && g.scanned(snake);
   let show = false;
   c.beginPath();
   c.ellipse(0, 0, 134, 108, 0, 0, Math.PI * 2);
@@ -114,8 +112,8 @@ export function radar(c, g) {
     if (seen) {
       const a = section(l, snake.s),
         x = ((snake.x - a.x) / a.rx) * 134,
-        r = (SNAKE_RANGE * 134) / a.rx;
-      c.fillStyle = '#ff5e44c7';
+        r = (g.strikeRange(snake) * 134) / a.rx;
+      c.fillStyle = g.agitated(snake) ? '#ff2927eb' : '#ff5e44c7';
       c.fillRect(x - r, 26, 2 * r, 92);
       c.strokeStyle = '#ffac85';
       c.lineWidth = 4;
@@ -146,7 +144,9 @@ export function radar(c, g) {
     }
   }
   c.globalAlpha = 1;
-  const gold = l.moths.find((m, i) => !g.taken.has(i) && m.s >= p.s && m.s - p.s < 19);
+  const gold = l.moths.find(
+    (m, i) => !g.taken.has(i) && m.s >= p.s && (l.forest ? g.scanned(m) : m.s - p.s < 19),
+  );
   if (gold) {
     const o = section(l, gold.s);
     c.beginPath();
@@ -178,9 +178,9 @@ export function radar(c, g) {
         ? 'ヘビ ' + Math.ceil(snake.s - p.s) + ' m'
         : g.inRed && !g.low
           ? '低空へ ↓'
-          : g.low
-            ? '低空'
-            : '上空'
+          : gold
+            ? '金色の蛾'
+            : '未探知'
       : show
         ? '岩柱 ' + Math.max(0, Math.ceil(depth - p.s)) + ' m'
         : '反響なし',

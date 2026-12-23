@@ -1286,3 +1286,40 @@ h2 {
     font-size: 10px;
   }
 }
+.woods #zone.tracking:after {
+  content: '';
+  display: block;
+  width: 80%;
+  margin: 6px auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, currentColor var(--return), #d1e9fd30 var(--return));
+  border-radius: 3px;
+}
+.capture #outside {
+  filter: blur(5px) brightness(0.43) saturate(0.62);
+  transform: scale(1.045);
+}
+.capture #hud,
+.capture #desktop,
+.capture #touch,
+.capture #cockpit {
+  visibility: hidden;
+}
+.capture #tools button:not(#pause) {
+  visibility: hidden;
+}
+.capture #tip {
+  top: auto;
+  bottom: 11%;
+  color: #ffe7ca;
+  letter-spacing: 0.12em;
+  font-size: clamp(15px, 2.45vh, 26px);
+  background: linear-gradient(90deg, transparent, #061017d6 20% 80%, transparent);
+  padding: 12px 44px;
+  text-shadow: 0 1px 7px #000;
+}
+@media (max-height: 420px) {
+  .capture #tip {
+    bottom: 4%;
+  }
+}

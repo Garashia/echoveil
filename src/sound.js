@@ -274,9 +274,31 @@ export class Sound {
         this.rush(t, 4300, 6900, 0.42, 0.45, p, 0.08);
         this.rush(t + 0.35, 5700, 2300, 0.43, 0.32, p, 0.046);
         break;
-      case 'snake':
-        this.rush(t, 5800, 360, 0.23, 0.64, p, 0.005);
-        this.tone(t, 183, 0.25, 0.27, p, 'triangle', 0.003, 51);
+      case 'snakeReturn':
+        this.tone(t, 570, 0.135, 0.115, p, 'triangle', 0.006, 265);
+        this.tone(t + 0.125, 420, 0.26, 0.096, p, 'sine', 0.007, 195);
+        break;
+      case 'mothReturn':
+        this.tone(t, 1319, 0.24, 0.073, p, 'sine', 0.018, 1568);
+        this.tone(t + 0.105, 1976, 0.38, 0.043, p, 'sine');
+        break;
+      case 'agitate':
+        this.rush(t, 1400, 4700, 0.41, 0.38, p, 0.075);
+        this.tone(t, 243, 0.48, 0.14, p, 'triangle', 0.033, 119);
+        break;
+      case 'swallowed':
+        this.rush(t, 530, 1930, 0.36, 0.33, -0.22, 0.045);
+        this.tone(t, 188, 0.46, 0.18, 0, 'sine', 0.027, 49);
+        break;
+      case 'lunge':
+        this.rush(t, 6200, 240, 0.37, 0.52, 0.23, 0.01);
+        this.tone(t + 0.09, 226, 0.28, 0.14, -0.09, 'triangle', 0.005, 69);
+        break;
+      case 'gulp':
+        this.rush(t, 970, 196, 0.23, 0.49, 0.01, 0.013);
+        this.tone(t, 315, 0.19, 0.2, 0.06, 'triangle', 0.009, 95);
+        this.tone(t + 0.14, 103, 0.28, 0.18, -0.04, 'sine', 0.056, 212);
+        this.tone(t + 0.32, 187, 0.43, 0.17, 0, 'sine', 0.014, 55);
         break;
       case 'wall':
         this.rush(t, 890, 150, 0.26, 0.56, p);

@@ -19,7 +19,7 @@ import {
   RotateCcw,
   Home,
 } from 'lucide';
-import { Flight, clamp, HUNT_TIME, SNAKE_WARN, SNAKE_RANGE, timeString } from './flight.js';
+import { Flight, clamp, HUNT_TIME, SNAKE_WARN, SWALLOW_TIME, timeString } from './flight.js';
 import { levels, section } from './levels.js';
 import { Cavern } from './cavern.js';
 import { drawChart, radar } from './chart.js';
@@ -178,7 +178,7 @@ function home() {
   stopInput();
   g = null;
   app.classList.add('home');
-  app.classList.remove('woods');
+  app.classList.remove('woods', 'capture');
   screen = 'title';
   sound.setScene('title');
   $('#play').hidden = true;
@@ -210,7 +210,9 @@ function start(index) {
   sound.play('start');
   g = new Flight(index, onEvent);
   app.classList.toggle('woods', g.level.forest);
-  g.memory = [{ s: 0, r: 48, time: 0 }];
+  g.memory = g.level.forest ? [] : [{ s: 0, r: 48, time: 0 }];
+  g.discovered = new Set();
+
   $('#title').hidden = true;
   $('#play').hidden = false;
   $('#tools').hidden = false;
@@ -343,14 +345,18 @@ function panel(id) {
       ) +
       row(
         'snake',
-        'ヘビは左右にかわす',
-        '森の低空では赤い範囲が危険。噛まれると体力−1。20 m手前で音が鳴ります。超音波ならさらに遠くから見つけられます。',
+        'ヘビに捕まると丸呑み',
+        '超音波が当たると赤い攻撃範囲が見えます。低空では左右に回避。20 m以内のヘビに強音を当てると、飛びかかる幅が広がります。',
       ) +
-      row('moth', '金色の蛾で体力＋1、負荷−20', '5匹すべてに挑戦するか、安全な道を選ぶかは自由です。') +
+      row(
+        'moth',
+        '金色の蛾で体力＋1、負荷−20',
+        '森の蛾は音を当てると飛び立ちます。反響が続く短音2.3秒、強音4.5秒の間に触れて回収。',
+      ) +
       row(
         'Diamond',
         '水晶を通過して復帰点を更新',
-        '岩にぶつかると体力−1。体力が尽きるか鷹に捕まると、蛾を保持して最後の復帰点へ戻ります。',
+        '岩にぶつかると体力−1。体力が尽きるか、鷹やヘビに捕まると、蛾を保持して最後の復帰点へ戻ります。',
       ) +
       row(
         'AudioLines',
@@ -480,22 +486,27 @@ function onEvent(name, p, extra) {
     done();
     return;
   }
-  if (name === 'echo' || name === 'respawn') {
+  if (name === 'echo' || (name === 'respawn' && !g.level.forest)) {
     g.memory.push({ s: p.s, time: g.time, r: extra || name === 'respawn' ? 48 : 20 });
     // Retain one footprint per metre and reach even on long sessions.
     if (g.memory.length > 300)
       g.memory = Array.from(new Map(g.memory.map((w) => [Math.round(w.s) + ':' + w.r, w])).values());
   }
-  sound.play(
-    name === 'echo' && extra ? 'strong' : name,
-    name === 'hiss' || name === 'snake'
-      ? clamp((p.x - section(g.level, p.s).x - g.p.x + section(g.level, g.p.s).x) / 6, -1, 1)
-      : 0,
-  );
-  if (name === 'snake') {
-    view.damage = 1;
-    notify('ヘビに噛まれた　体力 −1', 1.6, true);
+  const pan = () => clamp((p.x - section(g.level, p.s).x - g.p.x + section(g.level, g.p.s).x) / 6, -1, 1);
+  if (name === 'scan') {
+    if (g.overload) return;
+    g.discovered.add(p);
+    sound.play(g.level.snakes.includes(p) ? 'snakeReturn' : 'mothReturn', pan());
+    return;
   }
+  sound.play(name === 'echo' && extra ? 'strong' : name, name === 'agitate' ? pan() : 0);
+  if (name === 'swallowed') {
+    stopInput();
+    tip = '';
+    tipUntil = 0;
+    return;
+  }
+  if (name === 'agitate' && !g.overload) notify('強音でヘビが反応！', 1.25, true);
   if (name === 'overload' || name === 'wall') {
     view.damage = 1;
     notify(
@@ -508,7 +519,15 @@ function onEvent(name, p, extra) {
     stopInput();
     notify(name === 'caught' ? '鷹に連れ去られた…' : '翼が力尽きた…', 2.1, true);
   }
-  if (name === 'respawn') notify(g.checkpoint < 0 ? 'もう一度、闇の中へ' : '復帰点から再開');
+  if (name === 'respawn') {
+    notify(
+      g.level.forest
+        ? '復帰　短音で水辺を探ろう'
+        : g.checkpoint < 0
+          ? 'もう一度、闇の中へ'
+          : '復帰点から再開',
+    );
+  }
   if (name === 'moth' || name === 'crystal') {
     const gold = name === 'moth';
     notify(gold ? '金色の蛾　体力回復・負荷軽減' : '復帰点を更新', 1.6);
@@ -654,24 +673,34 @@ function forestHud(zone) {
   const { level, p, inRed, low, danger, nextSnake: snake } = g;
   const coming = level.zones.find((z) => z.from > p.s && z.from - p.s < 26);
   const dist = snake ? snake.s - p.s : Infinity;
-  const near = dist <= SNAKE_WARN;
-  const offset = near ? snake.x - section(level, snake.s).x : 0;
-  const aligned = near && Math.abs(p.x - section(level, p.s).x - offset) < SNAKE_RANGE + 0.1;
+  const seen = snake && g.scanned(snake);
+  const close = dist <= SNAKE_WARN;
+  const angry = seen && g.agitated(snake);
+  const offset = seen ? snake.x - section(level, snake.s).x : 0;
+  const aligned = seen && Math.abs(p.x - section(level, p.s).x - offset) < g.strikeRange(snake) + 0.1;
   const side = offset > 1 ? '右' : offset < -1 ? '左' : '中央';
-  const snakeText = 'ヘビ ' + Math.ceil(dist) + ' m　' + side + 'の低空';
   const steer = offset > 1 ? '← 左へ' : offset < -1 ? '右へ →' : '左右へ';
+  const moth = level.moths.find((m, i) => m.s >= p.s && !g.taken.has(i) && g.scanned(m));
+  const last = g.waves[0];
+  const range = last?.strong ? 48 : 20;
+  const arriving = last && last.age < range / 52;
   let title = '',
     hint = '',
-    tone = '';
-  if (danger) {
+    tone = '',
+    target = null;
+  if (ready) {
+    title = '鷹をかわして、水面を探る';
+    hint = '低空へ潜り、超音波でヘビと蛾を探そう';
+  } else if (danger) {
     title = '鷹が急降下　↓ 低空へ';
-    hint = '捕獲まで ' + (HUNT_TIME - danger).toFixed(1) + ' 秒' + (near ? '　ヘビは' + side : '');
+    hint = '捕獲まで ' + (HUNT_TIME - danger).toFixed(1) + ' 秒' + (seen ? '　ヘビは' + side : '');
     tone = 'danger';
   } else if (inRed && !low) {
     title = '鷹の視界　↓ 低空へ';
-    hint = '発見まで ' + g.detection.toFixed(1) + ' 秒' + (near ? '　ヘビは' + side : '　負荷40超で即発見');
-  } else if (near) {
-    title = snakeText;
+    hint = '発見まで ' + g.detection.toFixed(1) + ' 秒' + (seen ? '　ヘビは' + side : '　負荷40超で即発見');
+  } else if (seen) {
+    target = snake;
+    title = (angry ? '威嚇中のヘビ' : 'ヘビ') + '　' + side + ' ' + Math.ceil(dist) + ' m';
     hint = aligned
       ? inRed
         ? '低空のまま ' + steer
@@ -679,26 +708,67 @@ function forestHud(zone) {
       : inRed
         ? '低空のまま通過'
         : '赤い範囲を避けよう';
-    tone = low && aligned ? 'danger' : 'snake';
-  } else if (ready) {
-    title = '空には鷹、足元にはヘビ';
-    hint = '鷹には急降下　·　ヘビには左右移動';
+    if (angry) hint = '攻撃範囲拡大　' + (aligned ? steer : 'そのまま通過');
+    tone = angry || (low && aligned) ? 'danger' : 'snake';
+  } else if (close) {
+    title = '水面に異変！';
+    hint = inRed ? '低空で左右へ' : '上昇 または 左右へ';
+    tone = 'danger';
+  } else if (moth) {
+    target = moth;
+    title = '金色の蛾　' + Math.ceil(moth.s - p.s) + ' m';
+    hint = '光が消える前に捕まえよう';
+  } else if (g.overload) {
+    title = '反響を失った';
+    hint = '低空ではヘビに注意';
+  } else if (arriving) {
+    title = '探知中　' + Math.round(last.age * 52) + ' m';
+    hint = low ? '低空飛行' : '上空飛行';
+    tone = 'safe';
+  } else if (coming && !low) {
+    title = '鷹の縄張りまで ' + Math.ceil(coming.from - p.s) + ' m';
+    hint = '↓ 青い帯まで降りてから鳴こう';
+  } else if (last && last.age < range / 52 + 0.84) {
+    title = (last.strong ? '強音' : '短音') + '　' + range + ' mまで探知';
+    hint = low ? '低空飛行' : '上空飛行';
+    tone = 'safe';
+  } else if (!g.pingCount || (g.p.s < 42 && g.time < 6)) {
+    title = low ? '低空飛行　鷹の死角' : '森の水辺に注意';
+    hint = touch() ? '超音波をタップして近くを探る' : 'スペースを短く押して近くを探る';
+    tone = 'safe';
   } else if (inRed) {
     title = '低空飛行　鷹の死角';
-    hint = '超音波でヘビを探そう';
+    hint = '近くは短音、遠くは強音';
     tone = 'safe';
-  } else if (coming) {
-    title = '鷹の縄張りまで ' + Math.ceil(coming.from - p.s) + ' m';
-    hint = '青い帯まで降りよう';
   }
   zone.hidden = !title;
   zone.className = tone;
+  zone.classList.toggle('tracking', !!target);
+  if (target) {
+    zone.style.setProperty('--return', g.remainingEcho(target) * 100 + '%');
+  }
   write('#zone div', title);
   write('#zone span', hint);
 }
 
 function updateHud() {
   const { noise: n, danger, inRed, hidden, level, p, fall } = g;
+  app.classList.toggle('capture', fall?.kind === 'swallowed');
+  if (fall?.kind === 'swallowed') {
+    if (fall.t >= 0.48 && !fall.lunged) {
+      sound.play('lunge');
+      fall.lunged = true;
+    }
+    if (fall.t >= 1.54 && !fall.closed) {
+      sound.play('gulp');
+      fall.closed = true;
+    }
+    $('#zone').hidden = true;
+    $('#tip').classList.remove('warning');
+    write('#tip', fall.t < 1.6 ? '' : fall.t < SWALLOW_TIME - 0.28 ? 'ヘビに丸呑みされた…' : '');
+    sound.setDanger(0);
+    return;
+  }
   const q = hold(),
     cost = q >= 1 ? 60 : 24,
     forecast = n + cost,
@@ -748,13 +818,16 @@ function updateHud() {
     text = touch() ? '超音波を押して離す' : 'スペースを押して離す';
   if (!level.forest && !ready && !text && !g.fall && g.time > 5 && g.time < 8 && !g.pingCount)
     text = '長押しで48 m　負荷100で体力 −1';
-  if (ready && level.forest) text = touch() ? '左スティックで飛行開始' : '方向キーで飛行開始';
+  if (ready && level.forest)
+    text = touch() ? '左スティックで飛行開始' : '方向キーで飛行開始　·　スペースで超音波';
   app.classList.toggle('ready', ready);
   if (pressed && !danger)
     text = hot
       ? '離すと過負荷！　回復を待とう'
       : q >= 1
-        ? '強音　48 m　離して発射'
+        ? level.forest
+          ? '強音　近くのヘビに注意'
+          : '強音　48 m　離して発射'
         : '短音　20 m　長押しで強音';
   $('#tip').classList.toggle('warning', pressed ? hot : tipColor && !ready && g.time < tipUntil);
   write('#tip', text);
@@ -772,8 +845,10 @@ function loop(now) {
     if (!ready) view.adjust(dt);
     g.braking = brakeID !== null || !!key('ShiftLeft', 'ShiftRight');
     if (ready) {
-      g.waves[0].age = Math.min(0.92, g.waves[0].age + dt);
-      g.memory[0].time = -g.waves[0].age;
+      if (g.waves[0]) {
+        g.waves[0].age = Math.min(0.92, g.waves[0].age + dt);
+        g.memory[0].time = -g.waves[0].age;
+      }
     } else
       g.step(
         dt,

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#010414" />
+    <meta
+      name="description"
+      content="真っ暗な洞窟を、耳で飛べ。反響で岩壁を探り、金色の蛾を集め、鷹の目を逃れるコウモリの探索ゲーム。"
+    />
+    <title>ECHOVEIL － エコーヴェイル</title>
+    <link rel="icon" href="bat.svg" type="image/svg+xml" />
+    <link rel="preload" href="dot.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="game.js"></script>
+  </head>
+  <body>
+    <main id="app">
+      <canvas id="cave" aria-hidden="true"></canvas>
+      <canvas id="actors" aria-hidden="true"></canvas>
+      <div id="loading" role="status">E C H O V E I L</div>
+      <section id="title" aria-label="タイトル" hidden>
+        <h1 aria-label="ECHOVEIL エコーヴェイル">
+          <canvas id="logo" aria-hidden="true"></canvas>
+          <span><i></i>エコーヴェイル<i></i></span>
+        </h1>
+        <div class="menu">
+          <button class="primary" id="start"><i class="play"></i><span>ゲームスタート</span></button>
+          <button class="outline" id="guide"><i data-ico="BookOpen"></i>遊び方</button>
+        </div>
+        <div class="headphone"><i data-ico="Headphones"></i>ヘッドホン推奨</div>
+        <button class="credit" id="credit">クレジット</button>
+      </section>
+      <section id="play" aria-label="飛行中" hidden>
+        <div id="hud">
+          <div class="stats">
+            <div id="hearts" aria-label="体力"><i></i><i></i><i></i></div>
+            <div id="count"><canvas width="58" height="52"></canvas><b>0</b><span> / 5</span></div>
+          </div>
+          <div class="progress">
+            <div><span id="stage"></span><time>00:00</time></div>
+            <div class="track"><span></span><i></i><i></i><em></em></div>
+          </div>
+        </div>
+        <div id="zone" hidden>
+          <div></div>
+          <span></span>
+        </div>
+        <div id="tip" role="status"></div>
+        <div id="desktop">
+          <span><kbd>WASD</kbd> / <kbd>↑←↓→</kbd> 移動</span>
+          <span><kbd id="space">SPACE</kbd> 超音波</span>
+          <span><kbd>ESC</kbd> ポーズ</span>
+        </div>
+        <div id="touch">
+          <div id="stick" aria-hidden="true"><i></i></div>
+          <button id="pulse" aria-label="超音波を発射"><i data-ico="Radio"></i>超音波</button>
+        </div>
+      </section>
+      <nav id="tools" hidden>
+        <button class="square" id="sound" aria-label="音声を切る"><i data-ico="Volume2"></i></button>
+        <button class="square" id="fullscreen" aria-label="全画面表示"><i data-ico="Maximize"></i></button>
+        <button class="square" id="settings" aria-label="設定"><i data-ico="Settings"></i></button>
+        <button class="square" id="pause" aria-label="一時停止" hidden><i data-ico="Pause"></i></button>
+      </nav>
+      <dialog id="modal" aria-labelledby="heading">
+        <button id="back" aria-label="閉じる"><i data-ico="X"></i></button>
+        <div id="story"></div>
+      </dialog>
+      <noscript>ゲームを遊ぶには JavaScript を有効にしてください。</noscript>
+    </main>
+  </body>
+</html>
